@@ -1,0 +1,22 @@
+# macOS and local IDE state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# Build output and dependencies
+.build/
+.swiftpm/
+dist/
+node_modules/
+__pycache__/
+*.py[cod]
+
+# Local review captures, install backups, and runtime logs
+**/.impeccable/review/
+*.log
+
+# Local environment settings; keep shareable templates
+.env
+.env.*
+!.env.example
+!.env.sample
