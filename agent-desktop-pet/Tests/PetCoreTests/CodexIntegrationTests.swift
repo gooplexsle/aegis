@@ -39,6 +39,11 @@ final class CodexIntegrationTests: XCTestCase {
     }
 
     func testCodexInstallIsIdempotentAndUninstallRestoresExistingConfig() throws {
+        XCTAssertTrue(CodexHookInstaller.events.contains("PreModelRequest"))
+        XCTAssertTrue(CodexHookInstaller.events.contains("PostModelRequest"))
+        XCTAssertTrue(CodexHookInstaller.events.contains("SubagentStop"))
+        XCTAssertEqual(CodexHookInstaller.events, ["PreModelRequest", "PostModelRequest", "SubagentStop"])
+
         try FileManager.default.createDirectory(at: paths.codexHome, withIntermediateDirectories: true)
         let original = Data(#"{"featureFlag":true,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#.utf8)
         try original.write(to: paths.codexHooks)
@@ -55,11 +60,7 @@ final class CodexIntegrationTests: XCTestCase {
             let ownHooks = groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
                 .filter { ($0["command"] as? String)?.contains(CodexHookInstaller.marker) == true }
             XCTAssertEqual(ownHooks.count, 1, "Expected exactly one PetX hook for \(event)")
-            if event == "SessionEnd" {
-                XCTAssertNil(ownHooks.first?["async"])
-            } else {
-                XCTAssertEqual(ownHooks.first?["async"] as? Bool, true)
-            }
+            XCTAssertEqual(ownHooks.first?["async"] as? Bool, true)
         }
         XCTAssertEqual(try installer.status(), .installed)
 
@@ -105,9 +106,6 @@ final class CodexIntegrationTests: XCTestCase {
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0)
 
-            for _ in 0..<100 where !FileManager.default.fileExists(atPath: capture.path) {
-                Thread.sleep(forTimeInterval: 0.01)
-            }
             let arguments = try String(contentsOf: capture, encoding: .utf8)
             XCTAssertTrue(arguments.contains("X-Pet-Agent: codex"))
             XCTAssertFalse(arguments.contains("--agent claude"))
@@ -131,8 +129,6 @@ final class CodexIntegrationTests: XCTestCase {
             rejected.waitUntilExit()
             XCTAssertEqual(rejected.terminationStatus, 0)
         }
-        // Curl runs detached, so allow an erroneously launched mock time to write.
-        Thread.sleep(forTimeInterval: 0.1)
         for capture in rejectedCaptures {
             XCTAssertFalse(FileManager.default.fileExists(atPath: capture.path))
         }
@@ -161,130 +157,57 @@ final class CodexIntegrationTests: XCTestCase {
         guard case .interrupt = stopped.kind else { return XCTFail("Expected interrupt") }
     }
 
-    func testFailedPostModelRequestBecomesDeduplicatedMainThreadError() throws {
+    func testModelRequestHooksDecodeAttemptIdentityAndResult() throws {
         let decoder = CodexHookDecoder()
-        let failed = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"shared-session","thread_id":"main-thread","turn_id":"turn-7","request_id":"request-2","attempt_number":2,"status":"failed","error":"stream disconnected before completion: provider 503","cwd":"/tmp/project"}"#)
-
-        let event = try XCTUnwrap(decoder.decode(failed).first)
-        XCTAssertEqual(event.sessionID, "codex:main-thread", "Use the issuing thread, not the shared session id")
+        let preModelRequest = try request(body: #"{"hook_event_name":"PreModelRequest","kind":"sampling","session_id":"shared-session","thread_id":"thread-1","turn_id":"turn-7","request_id":"request-1","attempt_number":2,"cwd":"/tmp/project"}"#)
+        let event = try XCTUnwrap(decoder.decode(preModelRequest).first)
+        XCTAssertEqual(event.sessionID, "codex:thread-1")
         XCTAssertEqual(event.cwd, "/tmp/project")
-        XCTAssertTrue(event.dedupeKey?.contains("request-2") == true)
-        XCTAssertTrue(event.dedupeKey?.hasSuffix(":2") == true)
-        guard case .errorObserved(let message, nil) = event.kind else {
-            return XCTFail("Expected a request failure reminder")
-        }
-        XCTAssertEqual(message, "Codex 模型请求失败（第 2 次请求尝试失败）：stream disconnected before completion: provider 503")
+        XCTAssertEqual(event.kind, .modelRequestStart(requestID: "request-1", attempt: 2))
 
-        let repeated = try XCTUnwrap(decoder.decode(failed).first)
-        XCTAssertEqual(repeated.dedupeKey, event.dedupeKey)
+        let postModelRequest = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"shared-session","thread_id":"thread-1","turn_id":"turn-7","request_id":"request-1","attempt_number":2,"status":"failed","error":"provider timeout","cwd":"/tmp/project"}"#)
+        let result = try XCTUnwrap(decoder.decode(postModelRequest).first)
+        XCTAssertEqual(result.dedupeKey, "PostModelRequest:request-1:2")
+        XCTAssertEqual(result.kind, .modelRequestResult(requestID: "request-1", attempt: 2,
+                                                        status: "failed", error: "provider timeout"))
+
+        let subagentStart = try request(body: #"{"hook_event_name":"PreModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"child-thread","request_id":"child-request","attempt_number":1,"agent_id":"agent-1","agent_type":"worker"}"#)
+        let subagentResult = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"child-thread","request_id":"child-request","attempt_number":1,"status":"failed","agent_id":"agent-1","agent_type":"worker"}"#)
+        XCTAssertTrue(decoder.decode(subagentStart).isEmpty)
+        XCTAssertTrue(decoder.decode(subagentResult).isEmpty)
     }
 
-    func testPostModelRequestOnlyReportsFailedMainThreadRequestsWithRequiredIdentity() throws {
+    func testSubagentStartAndCompactionHooksDecode() throws {
         let decoder = CodexHookDecoder()
-        let ignoredBodies = [
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","attempt_number":1,"status":"completed"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","attempt_number":1,"status":"cancelled"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","attempt_number":1,"status":"failed","error":"503","agent_id":"agent-1","agent_type":"worker"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"foreground_compaction","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","attempt_number":1,"status":"failed","error":"503"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"background_compaction","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","attempt_number":1,"status":"failed","error":"503"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","turn_id":"u","request_id":"r","attempt_number":1,"status":"failed","error":"503"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","request_id":"r","attempt_number":1,"status":"failed","error":"503"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","turn_id":"u","attempt_number":1,"status":"failed","error":"503"}"#,
-            #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"s","thread_id":"t","turn_id":"u","request_id":"r","status":"failed","error":"503"}"#
-        ]
+        let start = try request(body: #"{"hook_event_name":"SubagentStart","session_id":"thread-1","turn_id":"turn-7","agent_id":"agent-1","agent_type":"worker"}"#)
+        XCTAssertEqual(decoder.decode(start).first?.kind, .subagentStart(agentID: "agent-1", agentType: "worker"))
 
-        for body in ignoredBodies {
-            XCTAssertTrue(decoder.decode(try request(body: body)).isEmpty, "Unexpected event from \(body)")
-        }
+        let preCompact = try request(body: #"{"hook_event_name":"PreCompact","session_id":"thread-1","turn_id":"turn-7","trigger":"auto"}"#)
+        XCTAssertEqual(decoder.decode(preCompact).first?.kind, .compactStart(trigger: "auto"))
+        let postCompact = try request(body: #"{"hook_event_name":"PostCompact","session_id":"thread-1","turn_id":"turn-7","trigger":"auto"}"#)
+        XCTAssertEqual(decoder.decode(postCompact).first?.kind, .compactEnd(trigger: "auto"))
     }
 
-    func testMagpieRequestErrorBecomesDeduplicatedProjectError() throws {
+    func testSubagentStopAlertsOnlyWhenTheFinalMessageExplicitlyReportsFailure() throws {
         let decoder = CodexHookDecoder()
-        let failed = try request(body: #"{"schema":"magpie.gateway-event.v1","id":"event-42","type":"request.error","time":"2026-12-11T10:15:00Z","conversation":"conversation-hash","project":"agent-desktop-pet","error":{"message":"Selected model is at capacity","detailsAvailable":true},"reason":"response_failed"}"#,
-                                 agent: "magpie")
-
+        let failed = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-2","agent_type":"worker","last_assistant_message":"Error: unable to complete the requested change","cwd":"/tmp/project"}"#)
         let event = try XCTUnwrap(decoder.decode(failed).first)
-        XCTAssertEqual(event.sessionID, "magpie:conversation-hash")
-        XCTAssertEqual(event.cwd, "agent-desktop-pet")
-        XCTAssertEqual(event.dedupeKey, "magpie:8:event-42")
-        guard case .errorObserved(let message, nil) = event.kind else {
-            return XCTFail("Expected a Magpie request failure reminder")
+        XCTAssertEqual(event.sessionID, "codex:parent-thread")
+        XCTAssertEqual(event.cwd, "/tmp/project")
+        XCTAssertEqual(event.dedupeKey, "codex-subagent-stop:13:parent-thread:6:turn-9:7:agent-2")
+        guard case .subagentStop(let agentID, let agentType, let message) = event.kind else {
+            return XCTFail("Expected a subagent failure reminder")
         }
-        XCTAssertEqual(message, "Magpie 接口请求失败：Selected model is at capacity")
+        XCTAssertEqual(agentID, "agent-2")
+        XCTAssertEqual(agentType, "worker")
+        XCTAssertTrue(message?.contains("worker") == true)
 
-        let repeated = try XCTUnwrap(decoder.decode(failed).first)
-        XCTAssertEqual(repeated.dedupeKey, event.dedupeKey)
-    }
+        let completed = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-3","agent_type":"worker","last_assistant_message":"Finished the requested change."}"#)
+        XCTAssertEqual(decoder.decode(completed).first?.kind,
+                       .subagentStop(agentID: "agent-3", agentType: "worker", failure: nil))
 
-    func testMagpieRequestErrorWithoutProjectUsesEventIdentityAndGenericMessage() throws {
-        let decoder = CodexHookDecoder()
-        let failed = try request(body: #"{"schema":"magpie.gateway-event.v1","id":"event-43","type":"request.error","conversation":"conversation-hash","error":{"detailsAvailable":false}}"#,
-                                 agent: "magpie")
-
-        let event = try XCTUnwrap(decoder.decode(failed).first)
-        XCTAssertEqual(event.sessionID, "magpie:conversation-hash")
-        XCTAssertNil(event.cwd, "Missing project information must remain unknown")
-        XCTAssertEqual(event.dedupeKey, "magpie:8:event-43")
-        guard case .errorObserved(let message, nil) = event.kind else {
-            return XCTFail("Expected a Magpie request failure reminder")
-        }
-        XCTAssertEqual(message, "Magpie 接口请求失败")
-    }
-
-    func testMagpieDecoderAcceptsSchemaInTypeAndRequiresMagpieErrorEvent() throws {
-        let decoder = CodexHookDecoder()
-        let envelopeInType = try request(body: #"{"type":"magpie.gateway-event.v1","event_type":"request.error","id":"event-44","project":"demo","error":"HTTP 503"}"#,
-                                         agent: "magpie")
-        let event = try XCTUnwrap(decoder.decode(envelopeInType).first)
-        XCTAssertEqual(event.cwd, "demo")
-        guard case .errorObserved(let message, nil) = event.kind else {
-            return XCTFail("Expected a Magpie request failure reminder")
-        }
-        XCTAssertEqual(message, "Magpie 接口请求失败：HTTP 503")
-
-        let retry = try request(body: #"{"schema":"magpie.gateway-event.v1","id":"event-45","type":"request.retry","conversation":"conversation-hash","project":"demo","retryCount":2}"#,
-                                agent: "magpie")
-        let retryEvent = try XCTUnwrap(decoder.decode(retry).first)
-        XCTAssertEqual(retryEvent.sessionID, "magpie:conversation-hash")
-        XCTAssertEqual(retryEvent.cwd, "demo")
-        guard case .retryObserved(let retryMessage) = retryEvent.kind else {
-            return XCTFail("Expected a visible retry state")
-        }
-        XCTAssertEqual(retryMessage, "Magpie 正在重试接口请求（第 2 次尝试）")
-
-        let providerRetry = try request(body: #"{"schema":"magpie.gateway-event.v1","id":"event-46","type":"provider.retry","attempt":3,"provider":{"id":"openai","name":"OpenAI","model":"gpt-x"}}"#,
-                                        agent: "magpie")
-        let providerEvent = try XCTUnwrap(decoder.decode(providerRetry).first)
-        XCTAssertEqual(providerEvent.sessionID, "magpie:event-46", "Use event id if provider events lack conversation identity")
-        XCTAssertNil(providerEvent.cwd, "Do not invent project identity")
-        guard case .retryObserved(let providerMessage) = providerEvent.kind else {
-            return XCTFail("Expected a provider retry state")
-        }
-        XCTAssertEqual(providerMessage, "Magpie 正在切换提供方重试（第 3 次尝试）：OpenAI / gpt-x")
-    }
-
-    func testRetryStateSupersedesPerAttemptErrorAndTimesOutToIdle() throws {
-        let now = Date(timeIntervalSince1970: 1_000)
-        var machine = SessionMachine(id: "magpie:conversation-1", cwd: "/tmp/demo", now: now)
-        let failed = PetEvent(sessionID: "magpie:conversation-1",
-                              kind: .errorObserved(message: "HTTP 503", tool: nil),
-                              dedupeKey: "magpie:error-1", receivedAt: now)
-        _ = machine.apply(failed, rules: StateRules(), now: now)
-        XCTAssertTrue(machine.displayInfo.hasPendingError)
-        XCTAssertEqual(machine.displayInfo.state, .error)
-
-        let retriedAt = now.addingTimeInterval(2)
-        let retry = PetEvent(sessionID: "magpie:conversation-1",
-                             kind: .retryObserved(message: "Magpie 正在重试接口请求（第 2 次尝试）"),
-                             dedupeKey: "magpie:retry-1", receivedAt: retriedAt)
-        _ = machine.apply(retry, rules: StateRules(), now: retriedAt)
-        XCTAssertFalse(machine.displayInfo.hasPendingError)
-        XCTAssertEqual(machine.displayInfo.state, .retrying)
-        XCTAssertEqual(machine.displayInfo.waitingText, "Magpie 正在重试接口请求（第 2 次尝试）")
-        XCTAssertEqual(machine.displayInfo.project, "demo")
-
-        _ = machine.tick(rules: StateRules(), now: retriedAt.addingTimeInterval(91))
-        XCTAssertEqual(machine.displayInfo.state, .idle)
+        let structuredFailure = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-4","agent_type":"worker","status":"failed"}"#)
+        XCTAssertEqual(decoder.decode(structuredFailure).count, 1)
     }
 
     func testDecoderAcceptsHeaderlessCodexPayloadAndRejectsOtherAgentHeaders() throws {

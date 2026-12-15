@@ -53,7 +53,7 @@ struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 8)]
     /// 按"平常看到的顺序"排，而不是优先级顺序。
-    private let states: [PetState] = [.idle, .thinking, .streaming, .toolRunning, .retrying, .waitingApproval,
+    private let states: [PetState] = [.idle, .thinking, .streaming, .toolRunning, .waitingApproval,
                                       .waitingInput, .done, .error, .offline]
 
     var body: some View {
@@ -134,7 +134,7 @@ final class SettingsWindowController {
         if window == nil {
             let host = NSHostingController(rootView: SettingsView(model: model))
             let window = NSWindow(contentViewController: host)
-            window.title = "PetX 设置与状态测试"
+            window.title = "Aegis 设置与状态测试"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.center()

@@ -1,7 +1,7 @@
 import AppKit
 import PetCore
 
-/// 渲染后端接口。当前唯一实现：PixelPetRenderer（像素程序员）。
+/// 渲染后端接口。
 @MainActor
 protocol PetRenderer: AnyObject {
     /// 挂在宠物窗口内容视图上的根 layer（逻辑尺寸 260×260 pt）。
@@ -30,10 +30,10 @@ protocol PetRenderer: AnyObject {
 
 enum RendererFactory {
     @MainActor
-    static func make() -> PetRenderer { PixelPetRenderer(skin: .coder) }
+    static func make() -> PetRenderer { SimplePetRenderer(skin: .coder) }
 }
 
-enum HitTarget {
+enum HitTarget: Equatable {
     case pet
     case bubble
 }
@@ -41,4 +41,6 @@ enum HitTarget {
 /// 逻辑画布尺寸。
 enum Canvas {
     static let size = CGSize(width: 260, height: 260)
+    /// The avatar stays 44 pt in every presentation; the rest is transparent space for errors.
+    static let avatarFrame = CGRect(x: 108, y: 88, width: 44, height: 44)
 }

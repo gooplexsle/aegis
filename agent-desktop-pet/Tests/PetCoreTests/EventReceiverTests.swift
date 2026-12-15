@@ -174,10 +174,10 @@ final class EventReceiverTests: XCTestCase {
         XCTAssertEqual(fixture.listeners[0].cancelCount, 1)
     }
 
-    func testMagpiePostIsAuthorizedRoutedAndAcknowledged() async throws {
+    func testOnlyCodexHookPostIsAuthorizedAndDispatched() async throws {
         let token = String(repeating: "a", count: 64)
         let capture = DecodedEventCapture()
-        let decoder = CodexHookDecoder()
+        let decoder = PetEventDecoder()
         let receiver = EventReceiver(token: token) { request in
             capture.append(contentsOf: decoder.decode(request))
         }
@@ -185,24 +185,22 @@ final class EventReceiverTests: XCTestCase {
         let listeningPort = try await receiver.start(preferred: port)
         defer { receiver.stop() }
 
-        let body = Data(#"{"schema":"magpie.gateway-event.v1","id":"event-42","type":"request.error","time":"2026-12-11T10:15:00Z","conversation":"conversation-hash","project":"demo-project","error":{"message":"Selected model is at capacity","detailsAvailable":true},"reason":"response_failed"}"#.utf8)
-        let accepted = try await send(body: body, port: listeningPort, token: token, agent: "magpie")
+        let body = Data(#"{"hook_event_name":"SessionStart","session_id":"codex-session","cwd":"demo-project"}"#.utf8)
+        let accepted = try await send(body: body, port: listeningPort, token: token, agent: "codex")
         XCTAssertEqual(accepted.statusCode, 204)
 
         let events = capture.snapshot
         let event = try XCTUnwrap(events.first)
         XCTAssertEqual(events.count, 1)
-        XCTAssertEqual(event.sessionID, "magpie:conversation-hash")
+        XCTAssertEqual(event.sessionID, "codex:codex-session")
         XCTAssertEqual(event.cwd, "demo-project")
-        XCTAssertEqual(event.dedupeKey, "magpie:8:event-42")
-        guard case .errorObserved(let message, nil) = event.kind else {
-            return XCTFail("Expected Magpie request.error to become a pet error event")
-        }
-        XCTAssertEqual(message, "Magpie 接口请求失败：Selected model is at capacity")
+        XCTAssertEqual(event.kind, .sessionStart)
 
-        let badToken = try await send(body: body, port: listeningPort, token: "wrong", agent: "magpie")
+        let unsupportedAgent = try await send(body: body, port: listeningPort, token: token, agent: "other-agent")
+        XCTAssertEqual(unsupportedAgent.statusCode, 403)
+        let badToken = try await send(body: body, port: listeningPort, token: "wrong", agent: "codex")
         XCTAssertEqual(badToken.statusCode, 403)
-        let browserOrigin = try await send(body: body, port: listeningPort, token: token, agent: "magpie",
+        let browserOrigin = try await send(body: body, port: listeningPort, token: token, agent: "codex",
                                            origin: "https://example.test")
         XCTAssertEqual(browserOrigin.statusCode, 403)
         XCTAssertEqual(capture.snapshot.count, 1, "Rejected requests must not reach the event decoder")

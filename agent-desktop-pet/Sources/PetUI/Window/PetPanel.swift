@@ -11,7 +11,7 @@ final class PetPanel: NSPanel {
         hasShadow = false
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        isMovable = false // 拖动自己实现（需要区分点击与拖动）
+        isMovable = false // PetView handles dragging so it can distinguish clicks from drags.
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         becomesKeyOnlyIfNeeded = true

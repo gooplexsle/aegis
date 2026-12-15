@@ -1,7 +1,7 @@
 import Foundation
 import PetCore
 
-/// Owns the local receiver, hook installation and supplemental Codex monitor.
+/// Owns the local receiver and Codex hook installation.
 /// AppKit only observes its status; session and presentation state stay elsewhere.
 @MainActor
 final class EventListeningCoordinator {
@@ -15,19 +15,12 @@ final class EventListeningCoordinator {
         let stop: @MainActor () -> Void
     }
 
-    struct Monitor {
-        let start: @MainActor () async -> Void
-        let stop: @MainActor () async -> Void
-    }
-
-    /// Small handles keep lifecycle tests away from real sockets, hooks and databases.
+    /// Small handles keep lifecycle tests away from real sockets and hook files.
     struct Dependencies {
         let loadConfig: @MainActor () throws -> AppConfig
         let saveConfig: @MainActor (AppConfig) throws -> Void
         let installHooks: @MainActor (AppConfig) throws -> Void
         let makeReceiver: @MainActor (String, @escaping @Sendable (PetEvent) -> Void) -> Receiver
-        let makeMonitor: @MainActor (@escaping @Sendable (PetEvent) -> Void,
-                                     @escaping @Sendable (String?) -> Void) -> Monitor
         let sendEvent: @Sendable (PetEvent) -> Void
         let publishNotice: @MainActor (String?) async -> Void
 
@@ -44,11 +37,6 @@ final class EventListeningCoordinator {
                     return Receiver(start: { try await receiver.start(preferred: $0) },
                                     stop: { receiver.stop() })
                 },
-                makeMonitor: { onEvent, onIssue in
-                    let monitor = CodexErrorMonitor(codexHome: paths.codexHome,
-                                                    onEvent: onEvent, onIssue: onIssue)
-                    return Monitor(start: { await monitor.start() }, stop: { await monitor.stop() })
-                },
                 sendEvent: { pipe.send($0) },
                 publishNotice: { await store.setNotice($0) }
             )
@@ -60,17 +48,13 @@ final class EventListeningCoordinator {
     private var didStart = false
     private var isStopping = false
     private var receiver: Receiver?
-    private var monitor: Monitor?
-    private var monitorID: UUID?
     private var startupTask: Task<Void, Never>?
-    private var monitorStartupTask: Task<Void, Never>?
     private var noticeUpdateTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var receiverReady = false
     private var configurationIssue: String?
     private var receiverIssue: String?
     private var hookIssue: String?
-    private var monitorIssue: String?
 
     init(dependencies: Dependencies, onStatus: @escaping (Status) -> Void) {
         self.dependencies = dependencies
@@ -81,7 +65,6 @@ final class EventListeningCoordinator {
     func start() {
         guard !didStart, !isStopping else { return }
         didStart = true
-        startMonitor()
         onStatus(Status(text: "正在启动本地事件接收器…", isError: false))
 
         do {
@@ -97,11 +80,21 @@ final class EventListeningCoordinator {
                         receiver.stop()
                         return
                     }
-                    self.receiverReady = true
-                    self.receiverIssue = nil
                     var boundConfig = config
                     boundConfig.port = port
-                    try self.dependencies.saveConfig(boundConfig)
+                    do {
+                        try self.dependencies.saveConfig(boundConfig)
+                    } catch {
+                        receiver.stop()
+                        self.receiver = nil
+                        self.receiverReady = false
+                        self.receiverIssue = nil
+                        self.configurationIssue = "无法保存监听配置：\(error.localizedDescription)"
+                        self.updateStatus()
+                        return
+                    }
+                    self.receiverReady = true
+                    self.receiverIssue = nil
                     do {
                         try self.dependencies.installHooks(boundConfig)
                         self.hookIssue = nil
@@ -129,55 +122,24 @@ final class EventListeningCoordinator {
             return
         }
         isStopping = true
-        monitorID = nil
         receiver?.stop()
         startupTask?.cancel()
         let startup = startupTask
-        let monitorStartup = monitorStartupTask
         let noticeUpdates = noticeUpdateTask
-        let monitor = self.monitor
-        self.monitor = nil
 
         let shutdown = Task {
             await startup?.value
-            await monitorStartup?.value
-            await monitor?.stop()
             await noticeUpdates?.value
         }
         shutdownTask = shutdown
         await shutdown.value
     }
 
-    private func startMonitor() {
-        let id = UUID()
-        monitorID = id
-        let monitor = dependencies.makeMonitor(
-            { [weak self] event in
-                Task { @MainActor [weak self] in
-                    guard let self, self.monitorID == id, !self.isStopping else { return }
-                    self.dependencies.sendEvent(event)
-                }
-            },
-            { [weak self] issue in
-                Task { @MainActor [weak self] in
-                    guard let self, self.monitorID == id, !self.isStopping else { return }
-                    self.monitorIssue = issue
-                    self.updateStatus()
-                }
-            }
-        )
-        self.monitor = monitor
-        monitorStartupTask = Task { [weak self] in
-            guard let self, self.monitorID == id, !self.isStopping else { return }
-            await monitor.start()
-        }
-    }
-
     private func updateStatus() {
         guard !isStopping else { return }
-        let issues = [configurationIssue, receiverIssue, hookIssue, monitorIssue].compactMap { $0 }
+        let issues = [configurationIssue, receiverIssue, hookIssue].compactMap { $0 }
         let notice = issues.isEmpty ? nil : issues.joined(separator: "；")
-        onStatus(Status(text: notice ?? (receiverReady ? "正在监听 Codex / Magpie" : "正在启动本地事件接收器…"),
+        onStatus(Status(text: notice ?? (receiverReady ? "正在监听 Codex hooks" : "正在启动本地事件接收器…"),
                         isError: notice != nil))
 
         // StateStore is an actor. Serialize these hops so an older clear cannot

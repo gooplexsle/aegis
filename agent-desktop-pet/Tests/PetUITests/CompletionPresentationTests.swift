@@ -38,6 +38,27 @@ final class CompletionPresentationTests: XCTestCase {
         XCTAssertEqual(content.subtitle, "项目 finished-app")
     }
 
+    func testThinkingBubbleShowsSubagentCountAndRetryAttempt() throws {
+        var working = session("codex:thread", state: .thinking)
+        working.activeSubagents = ["agent-a": "worker", "agent-b": "reviewer"]
+        let originalSnapshot = snapshot([working])
+        let content = try XCTUnwrap(BubbleLayer.makeContent(for: .thinking, snapshot: originalSnapshot))
+        XCTAssertEqual(content.title, "正在运行 2 个子代理")
+        XCTAssertEqual(content.subtitle, "项目 project · 2 个子代理")
+
+        working.activeSubagents = [:]
+        working.activeModelRequestAttempt = 3
+        let retry = try XCTUnwrap(BubbleLayer.makeContent(for: .thinking, snapshot: snapshot([working])))
+        XCTAssertEqual(retry.title, "正在重试模型请求（第 3 次）")
+    }
+
+    func testThinkingBubbleShowsCompactionTrigger() throws {
+        var working = session("codex:thread", state: .thinking)
+        working.compactingTrigger = "auto"
+        let content = try XCTUnwrap(BubbleLayer.makeContent(for: .thinking, snapshot: snapshot([working])))
+        XCTAssertEqual(content.title, "正在压缩上下文（auto）")
+    }
+
     func testCompletionHasNoFiveOrThirtySecondExpiry() throws {
         let completed = session("codex:session-1", state: .done)
         let original = snapshot([completed])

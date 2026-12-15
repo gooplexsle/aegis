@@ -6,17 +6,19 @@ public struct PetSnapshot: Sendable, Equatable {
     /// 驱动当前总状态的 session。
     public var primary: SessionInfo?
     public var sessions: [SessionInfo]
+    public var errorRecords: [PetErrorRecord]
     /// 工具事件计数（PreToolUse / PostToolUse 各 +1），UI 按增量触发敲键盘。
     public var toolPulse: Int
     /// 服务层提示（端口冲突等），非空时 UI 应提示。
     public var notice: String?
 
     public init(state: PetState, stateSince: Date, primary: SessionInfo?, sessions: [SessionInfo],
-                toolPulse: Int, notice: String?) {
+                toolPulse: Int, notice: String?, errorRecords: [PetErrorRecord] = []) {
         self.state = state
         self.stateSince = stateSince
         self.primary = primary
         self.sessions = sessions
+        self.errorRecords = errorRecords
         self.toolPulse = toolPulse
         self.notice = notice
     }
@@ -36,15 +38,41 @@ public actor StateStore {
     private var candidate: (state: PetState, since: Date)?
     private var toolPulse = 0
     private var notice: String?
+    private let errorHistoryURL: URL?
+    private var errorRecords: [PetErrorRecord]
+    private var errorHistoryIssue: String?
+    /// A damaged or unreadable file is left untouched until a later app run.
+    private var errorHistoryReadFailed = false
     private var wakeTask: Task<Void, Never>?
 
-    public init(rules: StateRules = StateRules(), now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(rules: StateRules = StateRules(), now: @escaping @Sendable () -> Date = { Date() },
+                errorHistoryURL: URL? = nil) {
         self.rules = rules
         self.now = now
+        self.errorHistoryURL = errorHistoryURL
+        var loadedRecords: [PetErrorRecord] = []
+        var loadIssue: String?
+        var didFailLoading = false
+        if let errorHistoryURL, FileManager.default.fileExists(atPath: errorHistoryURL.path) {
+            do {
+                let data = try Data(contentsOf: errorHistoryURL)
+                loadedRecords = try JSONDecoder().decode([PetErrorRecord].self, from: data)
+            } catch {
+                loadIssue = "错误记录读取失败：\(error.localizedDescription)"
+                didFailLoading = true
+            }
+        }
+        self.errorRecords = loadedRecords
+        self.errorHistoryIssue = loadIssue
+        self.errorHistoryReadFailed = didFailLoading
+        let initial = PetSnapshot(state: .offline, stateSince: Date(), primary: nil,
+                                  sessions: [], toolPulse: 0, notice: loadIssue,
+                                  errorRecords: loadedRecords)
+        self.published = initial
         var cont: AsyncStream<PetSnapshot>.Continuation!
         snapshots = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { cont = $0 }
         continuation = cont
-        continuation.yield(published)
+        continuation.yield(initial)
     }
 
     /// 持续消费事件管道。
@@ -58,13 +86,25 @@ public actor StateStore {
     public func ingest(_ event: PetEvent) {
         let time = now()
         var machine = machines[event.sessionID] ?? SessionMachine(id: event.sessionID, cwd: event.cwd, now: time)
+        let previousPendingErrorID = machine.displayInfo.pendingErrorID
         _ = machine.apply(event, rules: rules, now: time)
+        let displayedInfo = machine.displayInfo
         machines[event.sessionID] = machine
-        switch event.kind {
-        case .toolStart, .toolEnd: toolPulse += 1
-        default: break
+        if let errorID = displayedInfo.pendingErrorID, errorID != previousPendingErrorID {
+            appendErrorRecord(from: displayedInfo, sessionID: event.sessionID, errorID: errorID)
         }
-        refresh(at: time)
+        let refreshImmediately: Bool
+        switch event.kind {
+        case .toolStart, .toolEnd:
+            toolPulse += 1
+            refreshImmediately = false
+        case .promptSubmit, .modelRequestStart, .modelRequestResult,
+             .subagentStart, .subagentStop, .compactStart, .compactEnd:
+            refreshImmediately = true
+        default:
+            refreshImmediately = false
+        }
+        refresh(at: time, immediately: refreshImmediately)
     }
 
     public func update(rules: StateRules) {
@@ -85,6 +125,25 @@ public actor StateStore {
         let time = now()
         advanceMachines(at: time)
         refresh(at: time, immediately: true)
+    }
+
+    public func deleteErrorRecord(id: UUID) {
+        deleteErrorRecords(ids: [id])
+    }
+
+    /// Only delete records present when the user clicked. A newer reminder can
+    /// already be pending in the same session by the time the action arrives.
+    public func deleteErrorRecords(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let previousCount = errorRecords.count
+        errorRecords.removeAll { record in
+            guard ids.contains(record.id) else { return false }
+            _ = machines[record.sessionID]?.acknowledgeError(errorID: record.id)
+            return true
+        }
+        guard errorRecords.count != previousCount else { return }
+        persistErrorRecords()
+        refresh(at: now(), immediately: true)
     }
 
     /// 定时器或测试调用：推进超时与防抖。
@@ -135,13 +194,52 @@ public actor StateStore {
         }
 
         let primary = sessions.filter { $0.state == state }.max { $0.stateSince < $1.stateSince } ?? top
+        let combinedNotice: String?
+        if let notice, let errorHistoryIssue {
+            combinedNotice = "\(notice)；\(errorHistoryIssue)"
+        } else {
+            combinedNotice = notice ?? errorHistoryIssue
+        }
         let next = PetSnapshot(state: state, stateSince: since, primary: primary, sessions: sessions,
-                               toolPulse: toolPulse, notice: notice)
+                               toolPulse: toolPulse, notice: combinedNotice, errorRecords: errorRecords)
         if next != published {
             published = next
             continuation.yield(next)
         }
         scheduleWake(after: time)
+    }
+
+    private func appendErrorRecord(from info: SessionInfo, sessionID: String, errorID: UUID) {
+        guard !errorRecords.contains(where: { $0.id == errorID }) else { return }
+        let message = info.pendingErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let record = PetErrorRecord(
+            id: errorID,
+            sessionID: sessionID,
+            project: info.project,
+            source: info.pendingErrorSource,
+            agentID: info.pendingErrorAgentID,
+            agentType: info.pendingErrorAgentType,
+            message: (message?.isEmpty == false ? message : nil) ?? "Codex 会话执行失败，未提供详细错误。",
+            occurredAt: info.pendingErrorOccurredAt ?? now()
+        )
+        errorRecords.insert(record, at: 0)
+        persistErrorRecords()
+    }
+
+    private func persistErrorRecords() {
+        guard let errorHistoryURL, !errorHistoryReadFailed else { return }
+        do {
+            let directory = errorHistoryURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try SecureFile.write(try encoder.encode(errorRecords), to: errorHistoryURL, mode: 0o600)
+            errorHistoryIssue = nil
+        } catch {
+            errorHistoryIssue = "错误记录保存失败：\(error.localizedDescription)"
+        }
     }
 
     private func scheduleWake(after time: Date) {

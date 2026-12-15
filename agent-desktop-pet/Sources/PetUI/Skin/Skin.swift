@@ -47,7 +47,7 @@ struct HexColor: Codable, Equatable {
     }
 }
 
-/// 角色配色（气泡、等待光晕）+ 音效。角色本体的像素颜色在 PixelArt 里。
+/// 角色配色（气泡和状态高亮）与音效。
 /// 只有一个内置角色：像素程序员。
 struct Skin {
     struct Palette {

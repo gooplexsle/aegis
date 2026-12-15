@@ -45,7 +45,7 @@ final class PendingErrorFocusTests: XCTestCase {
 
     func testBubbleClickTargetsTheDisplayedPendingErrorIdentity() throws {
         let now = Date(timeIntervalSince1970: 1_000)
-        var failed = SessionInfo(id: "magpie:request-1", cwd: "/projects/api", now: now)
+        var failed = SessionInfo(id: "codex:request-1", cwd: "/projects/api", now: now)
         failed.state = .error
         failed.hasPendingError = true
         failed.pendingErrorID = UUID()

@@ -44,7 +44,7 @@ struct CompletionPresentation {
     }
 
     func visibleNotice(in snapshot: PetSnapshot) -> Notice? {
-        snapshot.sessions.contains(where: \.hasPendingError) ? nil : current
+        hasPendingError(in: snapshot) ? nil : current
     }
 
     /// Only a click for the displayed completion can advance the queue. Errors
@@ -79,12 +79,16 @@ struct CompletionPresentation {
     }
 
     private mutating func showNextIfPossible(in snapshot: PetSnapshot) {
-        guard current == nil, !snapshot.sessions.contains(where: \.hasPendingError), !pending.isEmpty else { return }
+        guard current == nil, !hasPendingError(in: snapshot), !pending.isEmpty else { return }
         current = pending.removeFirst()
     }
 
+    private func hasPendingError(in snapshot: PetSnapshot) -> Bool {
+        snapshot.sessions.contains(where: \.hasPendingError)
+    }
+
     private func snapshotWithoutAcknowledgedCompletion(_ snapshot: PetSnapshot) -> PetSnapshot {
-        guard !snapshot.sessions.contains(where: \.hasPendingError), snapshot.state == .done else { return snapshot }
+        guard !hasPendingError(in: snapshot), snapshot.state == .done else { return snapshot }
         // Core may still be in its short .done hold after a click. Keep the
         // real session list, but do not bring its ordinary completion bubble back.
         var displayed = snapshot
@@ -101,9 +105,7 @@ struct CompletionPresentation {
 extension SessionInfo {
     /// Shared with the session list so the notice identifies the same session.
     var shortIdentity: String {
-        let isMagpie = id.hasPrefix("magpie:")
-        let prefix = isMagpie ? "magpie:" : "codex:"
-        let rawID = id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
-        return "\(isMagpie ? "Magpie" : "Codex") · \(rawID.prefix(8))"
+        let rawID = id.hasPrefix("codex:") ? String(id.dropFirst("codex:".count)) : id
+        return "Codex · \(rawID.prefix(8))"
     }
 }

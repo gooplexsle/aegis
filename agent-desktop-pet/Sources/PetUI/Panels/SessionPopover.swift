@@ -50,7 +50,6 @@ final class SessionPopoverController {
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
         self.hostingView = hostingView
-        tailX = SessionPopoverMetrics.width / 2
         update(sessionCount: model.sessionDetails.count)
     }
 
@@ -337,7 +336,6 @@ private struct SessionErrorDetail: View {
 
     private var sessionID: String {
         if session.id.hasPrefix("codex:") { return String(session.id.dropFirst("codex:".count)) }
-        if session.id.hasPrefix("magpie:") { return String(session.id.dropFirst("magpie:".count)) }
         return session.id
     }
 
@@ -435,14 +433,10 @@ private struct SessionRow: View {
         case .done: return SessionPopoverPalette.done
         case .thinking: return SessionPopoverPalette.thinking
         case .streaming: return SessionPopoverPalette.streaming
-        case .toolRunning, .retrying, .waitingApproval: return SessionPopoverPalette.accent
+        case .toolRunning, .waitingApproval: return SessionPopoverPalette.accent
         case .error: return SessionPopoverPalette.error
         case .waitingInput: return SessionPopoverPalette.waitingInput
         }
-    }
-
-    private var identity: String {
-        session.shortIdentity
     }
 
     var body: some View {
@@ -455,7 +449,7 @@ private struct SessionRow: View {
                 PixelText(text: session.project, size: 12, weight: .bold,
                           color: SessionPopoverPalette.primaryText, tracking: 0.1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                PixelText(text: identity, size: 9, weight: .medium,
+                PixelText(text: session.shortIdentity, size: 9, weight: .medium,
                           color: SessionPopoverPalette.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

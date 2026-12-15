@@ -35,10 +35,16 @@ public struct TerminalIdentity: Sendable, Equatable, Codable {
     }
 }
 
-/// Codex hook 与历史监听器输出的语义事件。
+/// 桌宠状态层使用的语义事件，主要由 Codex hooks 解码得到。
 public enum PetEventKind: Sendable, Equatable {
     case sessionStart
     case promptSubmit
+    case modelRequestStart(requestID: String, attempt: Int)
+    case modelRequestResult(requestID: String, attempt: Int, status: String, error: String?)
+    case subagentStart(agentID: String, agentType: String)
+    case subagentStop(agentID: String, agentType: String, failure: String?)
+    case compactStart(trigger: String)
+    case compactEnd(trigger: String)
     case toolStart(ToolInfo)
     case toolEnd(toolUseID: String?)
     case interrupt
@@ -46,17 +52,21 @@ public enum PetEventKind: Sendable, Equatable {
     case askUser(String)
     case message(final: Bool)
     case stop
-    /// 补充来源晚到的错误：只保留提醒，不改变实时会话状态。
-    /// 来源应使用 seq = 0 和稳定的 dedupeKey，避免重扫后重复提醒。
+    /// 补充错误提醒：只覆盖展示，不改变实时会话状态。
     case errorObserved(message: String?, tool: ToolInfo?)
-    /// 外部网关已开始重试：覆盖同一会话中尚未最终确定的单次错误提醒。
-    case retryObserved(message: String)
     case sessionEnd
 
     public var name: String {
         switch self {
         case .sessionStart: return "SessionStart"
         case .promptSubmit: return "UserPromptSubmit"
+        case .modelRequestStart(_, let attempt): return "PreModelRequest attempt \(attempt)"
+        case .modelRequestResult(_, let attempt, let status, _):
+            return "PostModelRequest \(status) attempt \(attempt)"
+        case .subagentStart(let agentID, _): return "SubagentStart \(agentID)"
+        case .subagentStop(let agentID, _, _): return "SubagentStop \(agentID)"
+        case .compactStart(let trigger): return "PreCompact \(trigger)"
+        case .compactEnd(let trigger): return "PostCompact \(trigger)"
         case .toolStart(let tool): return "PreToolUse \(tool.name)"
         case .toolEnd: return "PostToolUse"
         case .interrupt: return "Interrupt"
@@ -65,7 +75,6 @@ public enum PetEventKind: Sendable, Equatable {
         case .message(let final): return final ? "MessageDisplay(final)" : "MessageDisplay"
         case .stop: return "Stop"
         case .errorObserved: return "ErrorObserved"
-        case .retryObserved: return "RetryObserved"
         case .sessionEnd: return "SessionEnd"
         }
     }

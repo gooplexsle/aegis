@@ -81,6 +81,28 @@ final class BubbleLayer {
 
     func hide() { target = 0 }
 
+    func showImmediately(_ next: Content) {
+        target = 1
+        let textChanged = content?.title != next.title || content?.subtitle != next.subtitle
+        content = next
+        if textChanged { layout(next) }
+        spring.value = 1
+        spring.velocity = 0
+        root.isHidden = false
+        root.opacity = 1
+        background.strokeColor = strokeColor(next.style)
+        applyPresentationScale(1)
+    }
+
+    func hideImmediately() {
+        target = 0
+        spring.value = 0
+        spring.velocity = 0
+        root.opacity = 0
+        root.isHidden = true
+        content = nil
+    }
+
     func setContentsScale(_ scale: CGFloat) {
         [root, background, title, subtitle].forEach { $0.contentsScale = scale }
     }
@@ -142,9 +164,6 @@ final class BubbleLayer {
         title.string = content.title
         title.frame = CGRect(x: padX, y: box.maxY - padY - titleSize.height, width: innerWidth, height: titleSize.height)
         subtitle.isHidden = content.subtitle == nil
-        subtitle.font = Self.projectFont
-        subtitle.fontSize = Self.projectFont.pointSize
-        subtitle.foregroundColor = palette.bubbleText.cgColor()
         subtitle.string = content.subtitle
         subtitle.frame = CGRect(x: padX, y: box.minY + padY - 1, width: innerWidth, height: subSize.height + 1)
     }
@@ -165,23 +184,37 @@ extension BubbleLayer {
     /// 各状态的气泡文案（矢量 / 像素渲染器共用）。
     static func makeContent(for visual: VisualState, snapshot: PetSnapshot) -> Content? {
         let primary = snapshot.primary
+        let waitingText = primary?.waitingText
         var subtitle = primary.map { "项目 \($0.project)" }
+        if let primary, !primary.activeSubagents.isEmpty {
+            subtitle = (subtitle ?? "") + " · \(primary.activeSubagents.count) 个子代理"
+        }
         let othersWaiting = snapshot.sessions.filter { $0.state.isWaiting && $0.id != primary?.id }.count
         if othersWaiting > 0 { subtitle = (subtitle ?? "") + " · 另有 \(othersWaiting) 个会话在等" }
-        if primary?.state == .retrying {
-            return .init(title: primary?.waitingText ?? "正在重试", subtitle: subtitle, style: .normal)
-        }
         switch visual {
+        case .thinking:
+            if let trigger = primary?.compactingTrigger {
+                return .init(title: "正在压缩上下文（\(trigger)）", subtitle: subtitle, style: .normal)
+            }
+            if let primary, primary.activeModelRequestAttempt > 1 {
+                return .init(title: "正在重试模型请求（第 \(primary.activeModelRequestAttempt) 次）",
+                             subtitle: subtitle, style: .normal)
+            }
+            if let primary, !primary.activeSubagents.isEmpty {
+                return .init(title: "正在运行 \(primary.activeSubagents.count) 个子代理",
+                             subtitle: subtitle, style: .normal)
+            }
+            return nil
         case .approval(let level):
-            return .init(title: "等你确认：\(primary?.waitingText ?? "工具调用")", subtitle: subtitle,
+            return .init(title: "等你确认：\(waitingText ?? "工具调用")", subtitle: subtitle,
                          style: level == 1 ? .urgent : .approval)
         case .waitingInput:
-            let text = primary?.waitingText.map { "等你回答：\($0)" } ?? "等你输入"
+            let text = waitingText.map { "等你回答：\($0)" } ?? "等你输入"
             return .init(title: text, subtitle: subtitle, style: .approval)
         case .error:
-            return .init(title: primary?.waitingText.map { "出错了：\($0)" } ?? "出错了", subtitle: subtitle, style: .normal)
+            return .init(title: waitingText.map { "出错了：\($0)" } ?? "出错了", subtitle: subtitle, style: .normal)
         case .done:
-            return .init(title: primary?.waitingText ?? "搞定啦", subtitle: subtitle, style: .soft)
+            return .init(title: waitingText ?? "搞定啦", subtitle: subtitle, style: .soft)
         default:
             return nil
         }

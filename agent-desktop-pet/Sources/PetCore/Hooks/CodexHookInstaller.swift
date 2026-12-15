@@ -3,8 +3,7 @@ import Foundation
 /// Installs the supported Codex lifecycle hooks into `~/.codex/hooks.json`.
 public struct CodexHookInstaller {
     public static let events = [
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest",
-        "PostToolUse", "PostModelRequest", "Stop", "Interrupt", "SessionEnd"
+        "PreModelRequest", "PostModelRequest", "SubagentStop"
     ]
     public static let marker = "--agent codex"
 
@@ -54,8 +53,9 @@ public struct CodexHookInstaller {
         var backup: URL?
 
         if let loaded {
-            backup = paths.backups.appendingPathComponent("codex-hooks.json.\(Self.stamp())")
-            try SecureFile.write(loaded.bytes, to: backup!, mode: 0o600)
+            let backupURL = paths.backups.appendingPathComponent("codex-hooks.json.\(Self.stamp())")
+            try SecureFile.write(loaded.bytes, to: backupURL, mode: 0o600)
+            backup = backupURL
             let previousEntries = Self.removeOurs(from: &root)
             if previousEntries == 0, !FileManager.default.fileExists(atPath: preInstallBackup.path) {
                 try SecureFile.write(loaded.bytes, to: preInstallBackup, mode: 0o600)

@@ -18,6 +18,7 @@ public struct PetPaths: Sendable {
     public static let standard = PetPaths()
 
     public var config: URL { root.appendingPathComponent("config.json") }
+    public var errorHistory: URL { root.appendingPathComponent("errors.json") }
     public var bin: URL { root.appendingPathComponent("bin", isDirectory: true) }
     public var hookScript: URL { bin.appendingPathComponent("pet-hook.zsh") }
     /// curl 配置（URL + token 头），0600。token 不出现在命令行参数里，`ps` 看不到。

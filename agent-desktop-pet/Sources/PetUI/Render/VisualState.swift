@@ -14,7 +14,6 @@ enum VisualState: Equatable {
         case .thinking: return .thinking
         case .streaming: return .streaming
         case .toolRunning: return .toolRunning
-        case .retrying: return .thinking
         case .waitingApproval: return .approval(level: seconds >= 120 ? 2 : (seconds >= 30 ? 1 : 0))
         case .waitingInput: return .waitingInput
         case .done: return .done

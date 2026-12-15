@@ -248,8 +248,9 @@ public final class EventReceiver: @unchecked Sendable {
         metricsLock.lock(); boundPort = value; metricsLock.unlock()
     }
 
-    private func reject() {
+    private func reject(_ connection: NWConnection, status: String) {
         metricsLock.lock(); rejectionCount += 1; metricsLock.unlock()
+        respond(connection, status: status)
     }
 
     // MARK: - 连接
@@ -279,15 +280,12 @@ public final class EventReceiver: @unchecked Sendable {
             case .incomplete where error == nil && !complete:
                 self.read(connection, buffer: buffer)
             case .incomplete, .bad:
-                self.reject()
-                self.respond(connection, status: "400 Bad Request")
+                self.reject(connection, status: "400 Bad Request")
             case .tooLarge:
-                self.reject()
-                self.respond(connection, status: "413 Payload Too Large")
+                self.reject(connection, status: "413 Payload Too Large")
             case .done(let headers, let body):
                 guard self.authorized(headers) else {
-                    self.reject()
-                    self.respond(connection, status: "403 Forbidden")
+                    self.reject(connection, status: "403 Forbidden")
                     return
                 }
                 self.respond(connection, status: "204 No Content")
@@ -299,6 +297,7 @@ public final class EventReceiver: @unchecked Sendable {
     private func authorized(_ headers: [String: String]) -> Bool {
         // 浏览器发起的请求一定带 Origin：直接拒（防网页往 localhost 打）。
         if headers["origin"] != nil { return false }
+        guard headers["x-pet-agent"].map({ $0 == "codex" }) ?? true else { return false }
         guard let given = headers["x-pet-token"] else { return false }
         return Self.constantTimeEqual(Data(given.utf8), token)
     }

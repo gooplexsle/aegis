@@ -32,7 +32,15 @@ public struct SessionInfo: Sendable, Equatable, Identifiable {
     /// 等待输入 / 审批状态保留 errorID 为 nil 和 waitingText 的既有语义。
     public var pendingErrorID: UUID?
     public var pendingErrorMessage: String?
+    public var pendingErrorSource: PetErrorSource = .mainAgent
+    public var pendingErrorAgentID: String?
+    public var pendingErrorAgentType: String?
+    public var pendingErrorOccurredAt: Date?
     public var terminal: TerminalIdentity?
+    public var activeSubagents: [String: String] = [:]
+    public var compactingTrigger: String?
+    public var activeModelRequestID: String?
+    public var activeModelRequestAttempt: Int = 0
     public var recent: [String] = []
 
     public init(id: String, cwd: String?, now: Date) {

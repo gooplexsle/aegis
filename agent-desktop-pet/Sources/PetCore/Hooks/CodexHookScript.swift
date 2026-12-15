@@ -2,10 +2,10 @@ import Foundation
 
 /// Script and curl configuration used by the Codex hook commands.
 public enum CodexHookScript {
-    /// Reads stdin before sending in the background so Codex never waits on the local receiver.
+    /// Reads stdin and posts to the receiver; Codex runs this command as an async hook.
     public static let script = """
     #!/bin/zsh -f
-    # PetX's Codex hook forwards lifecycle events to the local receiver.
+    # Aegis Codex hook forwards lifecycle events to the local receiver.
     zmodload zsh/datetime 2>/dev/null
     D="${0:A:h}"
     case "${1:-}" in
@@ -15,7 +15,7 @@ public enum CodexHookScript {
     esac
     IN=$(cat 2>/dev/null)
     [[ -r "$D/curl.cfg" ]] || exit 0
-    print -r -- "$IN" | /usr/bin/curl -s -m 1 -K "$D/curl.cfg" \\
+    print -r -- "$IN" | /usr/bin/curl -s -K "$D/curl.cfg" \\
       -H "X-Pet-Agent: codex" \\
       -H "X-Pet-TS: $EPOCHREALTIME" \\
       -H "X-Pet-Term: $TERM_PROGRAM" \\
@@ -24,7 +24,7 @@ public enum CodexHookScript {
       -H "X-Pet-Tmux: $TMUX_PANE" \\
       -H "X-Pet-Ghostty: $GHOSTTY_SURFACE_ID" \\
       -H "X-Pet-PPID: $PPID" \\
-      --data-binary @- >/dev/null 2>&1 &!
+      --data-binary @- >/dev/null 2>&1
     exit 0
 
     """

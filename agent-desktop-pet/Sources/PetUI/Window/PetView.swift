@@ -1,6 +1,6 @@
 import AppKit
 
-/// 宠物内容视图：挂 renderer 的 layer，处理点击 / 拖动，按命中区域切换鼠标穿透。
+/// Hosts the compact ChatGPT avatar and the error bubble on a transparent canvas.
 @MainActor
 final class PetView: NSView {
     let renderer: PetRenderer
@@ -8,59 +8,52 @@ final class PetView: NSView {
     var onClick: ((HitTarget) -> Void)?
     var onDragStart: (() -> Void)?
     var onDragEnd: ((CGPoint) -> Void)?
-    var onRevealFromEdge: ((Bool) -> Void)?
-    var onPointerExit: (() -> Void)?
     var onPointerEnter: (() -> Void)?
+    var onPointerExit: (() -> Void)?
+    var onRevealFromEdge: ((Bool) -> Void)?
+    var contextMenu: NSMenu?
+
     var collapsedEdge: PetScreenEdge? {
         didSet {
-            renderer.rootLayer.isHidden = collapsedEdge != nil
-            // The expanded canvas may deliberately render beyond its bounds,
-            // but the edge handle is a compact standalone avatar.
-            layer?.masksToBounds = collapsedEdge != nil
-            hud.opacity = collapsedEdge == nil ? 1 : 0
-            setAccessibilityRole(collapsedEdge == nil ? .group : .button)
-            setAccessibilityLabel(collapsedEdge == nil ? "PetX 桌宠" : "展开 PetX 桌宠")
-            setAccessibilityHelp(collapsedEdge == nil ? nil : "悬停或点击展开，也可以拖回桌面。")
+            let collapsed = collapsedEdge != nil
+            renderer.rootLayer.isHidden = collapsed
+            layer?.masksToBounds = collapsed
+            edgeAvatar.isHidden = !collapsed
+            setAccessibilityRole(.button)
+            setAccessibilityLabel("ChatGPT 图标")
+            setAccessibilityHelp("点击查看错误记录，可拖动调整位置。")
+            updateAvatarFrame()
             needsDisplay = true
             updateTrackingAreas()
         }
     }
-    /// 右键 / control+左键点宠物时弹出的菜单（与菜单栏图标同一份）。
-    var contextMenu: NSMenu?
-    private let hud = CATextLayer()
-    private let edgeAvatarImage: NSImage?
+
+    private let edgeAvatar = ChatGPTAvatar.makeLayer()
     private var downPoint: CGPoint?
     private var downOrigin: CGPoint = .zero
     private var downHit: HitTarget?
-    private var downWasEdgeHandle = false
+    private var downWasHandle = false
     private var pointerTracking: NSTrackingArea?
     private(set) var isDragging = false
+    private(set) var isContextMenuOpen = false
     static let dragThreshold: CGFloat = 3
 
     init(renderer: PetRenderer) {
         self.renderer = renderer
-        let edgeAvatarURL = Bundle.main.url(forResource: "EdgeAvatar", withExtension: "png")
-        edgeAvatarImage = edgeAvatarURL.flatMap { NSImage(contentsOf: $0) }
-            ?? NSApp.applicationIconImage
-            ?? NSImage(named: NSImage.applicationIconName)
         super.init(frame: CGRect(origin: .zero, size: Canvas.size))
         wantsLayer = true
         autoresizingMask = [.width, .height]
         setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("PetX 桌宠")
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("ChatGPT 图标")
+        setAccessibilityHelp("点击查看错误记录，可拖动调整位置。")
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.masksToBounds = false
         layer?.addSublayer(renderer.rootLayer)
-
-        hud.fontSize = 10
-        hud.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
-        hud.foregroundColor = CGColor(gray: 1, alpha: 1)
-        hud.backgroundColor = CGColor(gray: 0, alpha: 0.6)
-        hud.cornerRadius = 4
-        hud.alignmentMode = .left
-        hud.isHidden = true
-        layer?.addSublayer(hud)
+        layer?.addSublayer(edgeAvatar)
+        edgeAvatar.isHidden = true
+        updateAvatarFrame()
+        collapsedEdge = nil
     }
 
     @available(*, unavailable)
@@ -69,37 +62,36 @@ final class PetView: NSView {
     override var isFlipped: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyScale()
+        updateAvatarFrame()
+    }
+
+    override func layout() {
+        super.layout()
+        updateAvatarFrame()
+    }
+
     override func updateTrackingAreas() {
         if let pointerTracking { removeTrackingArea(pointerTracking) }
         let tracking = NSTrackingArea(rect: bounds,
-                                      options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
-                                      owner: self, userInfo: nil)
+                                     options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                     owner: self, userInfo: nil)
         addTrackingArea(tracking)
         pointerTracking = tracking
         super.updateTrackingAreas()
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        onPointerEnter?()
-    }
+    override func mouseEntered(with event: NSEvent) { onPointerEnter?() }
 
     override func mouseExited(with event: NSEvent) { onPointerExit?() }
 
     override func accessibilityPerformPress() -> Bool {
-        guard collapsedEdge != nil else { return false }
-        onRevealFromEdge?(true)
+        // The click handler can open history directly from the edge handle.
+        // Keeping the 44pt panel in place avoids shifting the avatar on click.
+        onClick?(.pet)
         return true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard collapsedEdge != nil else { return }
-        edgeAvatarImage?.draw(in: bounds)
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        applyScale()
     }
 
     private func applyScale() {
@@ -107,79 +99,81 @@ final class PetView: NSView {
         CATransaction.setDisableActions(true)
         renderer.rootLayer.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
         renderer.setContentsScale((window?.backingScaleFactor ?? 2) * scale)
-        hud.contentsScale = window?.backingScaleFactor ?? 2
         CATransaction.commit()
     }
 
-    /// 切换角色：换掉 renderer 的根 layer，HUD 保持在最上面。
-    // MARK: - 调试 HUD
-
-    var hudVisible: Bool {
-        get { !hud.isHidden }
-        set { hud.isHidden = !newValue }
+    private var edgeAvatarFrame: CGRect {
+        let size = ChatGPTAvatar.size
+        return CGRect(x: bounds.midX - size / 2, y: bounds.midY - size / 2,
+                      width: size, height: size)
     }
 
-    func setHUD(_ text: String) {
-        guard !hud.isHidden else { return }
+    private func updateAvatarFrame() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        hud.string = text
-        let width = bounds.width - 8
-        hud.frame = CGRect(x: 4, y: 2, width: width, height: 26)
+        edgeAvatar.frame = edgeAvatarFrame
+        let contentsScale = window?.backingScaleFactor ?? 2
+        func updateScale(of layer: CALayer) {
+            layer.contentsScale = contentsScale
+            layer.sublayers?.forEach(updateScale(of:))
+        }
+        updateScale(of: edgeAvatar)
         CATransaction.commit()
     }
 
-    // MARK: - 坐标
-
-    /// 屏幕坐标 → 画布坐标（未缩放的 260×260）。
+    /// Screen coordinates to the renderer's 260×260 logical canvas.
     func canvasPoint(fromScreen point: CGPoint) -> CGPoint? {
         guard let window else { return nil }
-        let origin = window.frame.origin
-        return CGPoint(x: (point.x - origin.x) / scale, y: (point.y - origin.y) / scale)
+        let windowPoint = window.convertPoint(fromScreen: point)
+        let localPoint = convert(windowPoint, from: nil)
+        return CGPoint(x: localPoint.x / scale, y: localPoint.y / scale)
     }
 
-    /// 每帧调用：鼠标在宠物 / 气泡上时接收事件，否则穿透。
-    func updateMousePassThrough(mouse: CGPoint?, forceThrough: Bool) {
-        guard let window, !isDragging else { return }
-        let hit = mouse.flatMap { renderer.hitTest($0) }
-        // The edge tab remains recoverable even when the pet itself is in
-        // click-through mode. Its narrow window never covers other controls.
-        let ignore = collapsedEdge == nil && (forceThrough || hit == nil)
-        if window.ignoresMouseEvents != ignore { window.ignoresMouseEvents = ignore }
+    func interactionTarget(at point: CGPoint) -> HitTarget? {
+        if collapsedEdge != nil {
+            let localPoint = CGPoint(x: point.x * scale, y: point.y * scale)
+            guard ChatGPTAvatar.hitPath(in: edgeAvatarFrame)
+                .contains(localPoint, using: .winding, transform: .identity) else { return nil }
+            return .pet
+        }
+        return renderer.hitTest(point)
     }
 
-    // MARK: - 点击与拖动
-
-    override func rightMouseDown(with event: NSEvent) {
-        showContextMenu(event)
+    /// Transparent panel stays click-through outside the avatar and error bubble.
+    func updateMousePassThrough(mouse: CGPoint?) {
+        guard let window, downPoint == nil else { return }
+        let shouldIgnore = mouse.flatMap { interactionTarget(at: $0) } == nil
+        if window.ignoresMouseEvents != shouldIgnore { window.ignoresMouseEvents = shouldIgnore }
     }
 
-    private func showContextMenu(_ event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        guard let menu = contextMenu,
-              collapsedEdge != nil || renderer.hitTest(CGPoint(x: local.x / scale, y: local.y / scale)) != nil else { return }
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
-    }
+    override func rightMouseDown(with event: NSEvent) { showContextMenu(event) }
 
     override func mouseDown(with event: NSEvent) {
-        downPoint = nil
-        downHit = nil
-        isDragging = false
-        if event.modifierFlags.contains(.control) { showContextMenu(event); return }
-        downWasEdgeHandle = collapsedEdge != nil
-        if downWasEdgeHandle { onRevealFromEdge?(false) }
+        if event.modifierFlags.contains(.control) {
+            showContextMenu(event)
+            return
+        }
+        let point = canvasPoint(for: event)
+        downHit = interactionTarget(at: point)
+        downWasHandle = collapsedEdge != nil && downHit == .pet
         downPoint = NSEvent.mouseLocation
         downOrigin = window?.frame.origin ?? .zero
-        let local = convert(event.locationInWindow, from: nil)
-        downHit = renderer.hitTest(CGPoint(x: local.x / scale, y: local.y / scale))
+        isDragging = false
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let downPoint, let window else { return }
-        let now = NSEvent.mouseLocation
-        let dx = now.x - downPoint.x, dy = now.y - downPoint.y
+        guard downHit == .pet, let downPoint, let window else { return }
+        let mouse = NSEvent.mouseLocation
+        let dx = mouse.x - downPoint.x
+        let dy = mouse.y - downPoint.y
         if !isDragging, hypot(dx, dy) < Self.dragThreshold { return }
         if !isDragging {
+            if downWasHandle {
+                // Keep the full size avatar centered under the pointer as it expands.
+                onRevealFromEdge?(false)
+                downOrigin = CGPoint(x: downPoint.x - Canvas.avatarFrame.midX,
+                                     y: downPoint.y - Canvas.avatarFrame.midY)
+            }
             isDragging = true
             onDragStart?()
         }
@@ -187,24 +181,55 @@ final class PetView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { downPoint = nil; downHit = nil; isDragging = false }
+        defer {
+            downPoint = nil
+            downHit = nil
+            downWasHandle = false
+            isDragging = false
+        }
         guard let downPoint else { return }
-        // Coalesced events can arrive without mouseDragged before mouseUp.
-        let now = NSEvent.mouseLocation
-        if !isDragging, hypot(now.x - downPoint.x, now.y - downPoint.y) >= Self.dragThreshold {
+        let mouse = NSEvent.mouseLocation
+        let dx = mouse.x - downPoint.x
+        let dy = mouse.y - downPoint.y
+        // macOS may coalesce a short drag into the final mouse-up event.
+        if !isDragging, downHit == .pet, hypot(dx, dy) >= Self.dragThreshold {
+            if downWasHandle {
+                onRevealFromEdge?(false)
+                downOrigin = CGPoint(x: downPoint.x - Canvas.avatarFrame.midX,
+                                     y: downPoint.y - Canvas.avatarFrame.midY)
+            }
             isDragging = true
             onDragStart?()
-            window?.setFrameOrigin(CGPoint(x: downOrigin.x + now.x - downPoint.x,
-                                           y: downOrigin.y + now.y - downPoint.y))
+            window?.setFrameOrigin(CGPoint(x: downOrigin.x + dx, y: downOrigin.y + dy))
         }
         if isDragging {
             onDragEnd?(window?.frame.origin ?? .zero)
             return
         }
-        guard !event.modifierFlags.contains(.control) else { return }
-        if downWasEdgeHandle { onRevealFromEdge?(false); return }
+        if downWasHandle, downHit == .pet {
+            // The edge handle is already the clickable avatar. Let AppController
+            // open its history panel without first expanding the large canvas.
+            onClick?(.pet)
+            return
+        }
+        let point = canvasPoint(for: event)
+        if let downHit, interactionTarget(at: point) == downHit { onClick?(downHit) }
+    }
+
+    private func canvasPoint(for event: NSEvent) -> CGPoint {
         let local = convert(event.locationInWindow, from: nil)
-        let point = CGPoint(x: local.x / scale, y: local.y / scale)
-        if let hit = renderer.hitTest(point), hit == downHit { onClick?(hit) }
+        return CGPoint(x: local.x / scale, y: local.y / scale)
+    }
+
+    private func showContextMenu(_ event: NSEvent) {
+        guard let contextMenu,
+              interactionTarget(at: canvasPoint(for: event)) != nil else { return }
+        isContextMenuOpen = true
+        onPointerEnter?()
+        defer {
+            isContextMenuOpen = false
+            onPointerExit?()
+        }
+        NSMenu.popUpContextMenu(contextMenu, with: event, for: self)
     }
 }
