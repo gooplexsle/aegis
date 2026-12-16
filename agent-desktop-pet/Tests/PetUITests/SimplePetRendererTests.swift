@@ -126,6 +126,23 @@ final class SimplePetRendererTests: XCTestCase {
         XCTAssertTrue(points.contains { renderer.hitTest($0) == .bubble })
         XCTAssertEqual(renderer.hitTest(avatarPoint), .pet)
 
+        var retrying = failed
+        retrying.state = .thinking
+        let retry = PetSnapshot(state: .thinking, stateSince: now, primary: retrying,
+                                sessions: [retrying], toolPulse: 0, notice: nil)
+        renderer.apply(retry)
+        XCTAssertTrue(points.contains { renderer.hitTest($0) == .bubble },
+                      "A retry cannot hide an error before the user views it")
+
+        var completed = idle
+        completed.state = .done
+        let done = PetSnapshot(state: .done, stateSince: now, primary: completed,
+                               sessions: [completed], toolPulse: 0, notice: nil)
+        renderer.apply(done)
+        XCTAssertEqual(renderer.debugName, "completion-notice")
+        XCTAssertTrue(points.contains { renderer.hitTest($0) == .bubble },
+                      "A completed turn also has a clickable notification")
+
         renderer.apply(PetSnapshot(state: .idle, stateSince: now, primary: idle,
                                    sessions: [idle], toolPulse: 0, notice: nil))
         XCTAssertFalse(points.contains { renderer.hitTest($0) == .bubble })

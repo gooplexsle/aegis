@@ -42,7 +42,8 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertTrue(CodexHookInstaller.events.contains("PreModelRequest"))
         XCTAssertTrue(CodexHookInstaller.events.contains("PostModelRequest"))
         XCTAssertTrue(CodexHookInstaller.events.contains("SubagentStop"))
-        XCTAssertEqual(CodexHookInstaller.events, ["PreModelRequest", "PostModelRequest", "SubagentStop"])
+        XCTAssertTrue(CodexHookInstaller.events.contains("Stop"))
+        XCTAssertEqual(CodexHookInstaller.events, ["PreModelRequest", "PostModelRequest", "SubagentStop", "Stop"])
 
         try FileManager.default.createDirectory(at: paths.codexHome, withIntermediateDirectories: true)
         let original = Data(#"{"featureFlag":true,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#.utf8)
@@ -139,6 +140,7 @@ final class CodexIntegrationTests: XCTestCase {
         let preTool = try request(body: #"{"hook_event_name":"PreToolUse","session_id":"session-1","turn_id":"turn-1","cwd":"/tmp/project","tool_name":"Bash","tool_input":{"command":"swift test"},"tool_use_id":"tool-1"}"#)
         let permission = try request(body: #"{"hook_event_name":"PermissionRequest","session_id":"session-1","turn_id":"turn-1","cwd":"/tmp/project","tool_name":"Bash","tool_input":{"command":"swift test"}}"#)
         let interrupt = try request(body: #"{"hook_event_name":"Interrupt","session_id":"session-1","turn_id":"turn-1","cwd":"/tmp/project"}"#)
+        let stop = try request(body: #"{"hook_event_name":"Stop","session_id":"session-1","turn_id":"turn-2","cwd":"/tmp/project"}"#)
 
         let start = try XCTUnwrap(decoder.decode(preTool).first)
         XCTAssertEqual(start.sessionID, "codex:session-1")
@@ -155,6 +157,10 @@ final class CodexIntegrationTests: XCTestCase {
 
         let stopped = try XCTUnwrap(decoder.decode(interrupt).first)
         guard case .interrupt = stopped.kind else { return XCTFail("Expected interrupt") }
+
+        let completed = try XCTUnwrap(decoder.decode(stop).first)
+        XCTAssertEqual(completed.sessionID, "codex:session-1")
+        guard case .stop = completed.kind else { return XCTFail("Expected completed turn") }
     }
 
     func testModelRequestHooksDecodeAttemptIdentityAndResult() throws {

@@ -13,18 +13,23 @@ final class SimplePetRenderer: PetRenderer {
     private var bubbleFrame = CGRect.zero
     private var avatarHitPath: CGPath?
     private var pendingError: SessionInfo?
-    private var lastBubbleText: (project: String, agent: String, message: String)?
+    private var completionNotice: SessionInfo?
+    private var lastBubbleText: NotificationText?
     var waitingBias: TimeInterval = 0
 
     var preferredFPS: Int { 12 }
     var skinName: String { skin.name }
-    var debugName: String { pendingError == nil ? "idle" : "pending-error" }
+    var debugName: String {
+        if pendingError != nil { return "pending-error" }
+        return completionNotice == nil ? "idle" : "completion-notice"
+    }
     var liveParticles: Int { 0 }
 
     struct NotificationText: Equatable {
         let project: String
         let agent: String
         let message: String
+        let isCompletion: Bool
     }
 
     init(skin: Skin) {
@@ -41,10 +46,12 @@ final class SimplePetRenderer: PetRenderer {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let next = snapshot.primary.flatMap { $0.hasPendingError ? $0 : nil }
+        let nextError = snapshot.primary.flatMap { $0.hasPendingError ? $0 : nil }
             ?? snapshot.sessions.last(where: \.hasPendingError)
-        pendingError = next
-        guard let next else {
+        let nextCompletion = nextError == nil && snapshot.state == .done ? snapshot.primary : nil
+        pendingError = nextError
+        completionNotice = nextCompletion
+        guard let next = nextError ?? nextCompletion else {
             bubble.isHidden = true
             bubbleProject.isHidden = true
             bubbleAgent.isHidden = true
@@ -53,13 +60,13 @@ final class SimplePetRenderer: PetRenderer {
             return
         }
 
-        let text = Self.notificationText(for: next)
-        if lastBubbleText?.project != text.project || lastBubbleText?.agent != text.agent
-            || lastBubbleText?.message != text.message {
+        let text = nextError == nil ? Self.completionNotificationText(for: next) : Self.notificationText(for: next)
+        if lastBubbleText != text {
             bubbleProject.string = text.project
             bubbleAgent.string = text.agent
             bubbleMessage.string = text.message
-            lastBubbleText = (text.project, text.agent, text.message)
+            lastBubbleText = text
+            bubble.strokeColor = (text.isCompletion ? skin.palette.outlineWait : skin.palette.outlineError).cgColor()
         }
         bubble.isHidden = false
         bubbleProject.isHidden = false
@@ -83,13 +90,18 @@ final class SimplePetRenderer: PetRenderer {
             .joined(separator: " ")
         let message = normalizedMessage.isEmpty ? "发生错误" : normalizedMessage
         let preview = message.count > 120 ? String(message.prefix(120)) + "…" : message
-        return NotificationText(project: session.project, agent: agent, message: preview)
+        return NotificationText(project: session.project, agent: agent, message: preview, isCompletion: false)
+    }
+
+    static func completionNotificationText(for session: SessionInfo) -> NotificationText {
+        NotificationText(project: session.project, agent: "任务完成", message: "点击查看并收起",
+                         isCompletion: true)
     }
 
     func update(time: CFTimeInterval, mouse: CGPoint?, screenCenter: CGPoint?) {}
 
     func hitTest(_ point: CGPoint) -> HitTarget? {
-        if pendingError != nil, let path = bubble.path {
+        if (pendingError != nil || completionNotice != nil), let path = bubble.path {
             let bubblePoint = CGPoint(x: point.x - bubbleFrame.minX, y: point.y - bubbleFrame.minY)
             if path.contains(bubblePoint, using: .winding, transform: .identity) { return .bubble }
         }

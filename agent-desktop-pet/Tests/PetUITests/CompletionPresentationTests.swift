@@ -38,6 +38,32 @@ final class CompletionPresentationTests: XCTestCase {
         XCTAssertEqual(content.subtitle, "项目 finished-app")
     }
 
+    func testStopCompletionSurvivesStickyErrorAndDoneHoldExpiry() throws {
+        let completedAt = now.addingTimeInterval(1)
+        var failed = session("codex:failed", state: .error, at: now)
+        failed.hasPendingError = true
+        failed.pendingErrorID = UUID()
+        failed.pendingErrorMessage = "provider timeout"
+        failed.lastCompletedTurnAt = completedAt
+        let duringError = snapshot([failed])
+
+        var presentation = CompletionPresentation()
+        presentation.observe(duringError, now: completedAt)
+        XCTAssertNil(presentation.current, "An error keeps display priority")
+        XCTAssertEqual(presentation.pending.map(\.id.sessionID), [failed.id],
+                       "Stop is queued even though the sticky error masks the session state")
+
+        var acknowledged = session(failed.id, state: .idle, at: completedAt.addingTimeInterval(4))
+        acknowledged.lastCompletedTurnAt = completedAt
+        let afterErrorReview = snapshot([acknowledged])
+        presentation.observe(afterErrorReview, now: completedAt.addingTimeInterval(4))
+        XCTAssertEqual(presentation.current?.id.sessionID, failed.id)
+        XCTAssertEqual(presentation.current?.id.completedAt, completedAt)
+        let displayed = presentation.renderingSnapshot(from: afterErrorReview)
+        XCTAssertEqual(displayed.state, .done)
+        XCTAssertEqual(displayed.primary?.lastCompletedTurnAt, completedAt)
+    }
+
     func testThinkingBubbleShowsSubagentCountAndRetryAttempt() throws {
         var working = session("codex:thread", state: .thinking)
         working.activeSubagents = ["agent-a": "worker", "agent-b": "reviewer"]

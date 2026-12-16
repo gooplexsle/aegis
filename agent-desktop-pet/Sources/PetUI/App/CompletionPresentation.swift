@@ -7,13 +7,15 @@ struct CompletionPresentation {
     struct Notice {
         struct ID: Hashable {
             let sessionID: String
-            let stateSince: Date
+            let completedAt: Date
         }
 
         let session: SessionInfo
         let detectedAt: Date
 
-        var id: ID { ID(sessionID: session.id, stateSince: session.stateSince) }
+        var id: ID {
+            ID(sessionID: session.id, completedAt: session.lastCompletedTurnAt ?? session.stateSince)
+        }
     }
 
     static let queueLimit = 128
@@ -25,14 +27,16 @@ struct CompletionPresentation {
     private var lastRevealedNoticeID: Notice.ID?
 
     mutating func observe(_ snapshot: PetSnapshot, now: Date) {
-        for session in snapshot.sessions where session.state == .done {
-            guard seen[session.id] != session.stateSince else { continue }
-            let id = Notice.ID(sessionID: session.id, stateSince: session.stateSince)
+        for session in snapshot.sessions {
+            guard let completedAt = session.lastCompletedTurnAt
+                    ?? (session.state == .done ? session.stateSince : nil),
+                  seen[session.id] != completedAt else { continue }
+            let id = Notice.ID(sessionID: session.id, completedAt: completedAt)
             guard current?.id != id, !pending.contains(where: { $0.id == id }) else { continue }
             // Preserve all accepted unread notices at capacity. An excessive
             // incoming burst cannot evict the current or an older queued notice.
             guard pending.count + (current == nil ? 0 : 1) < Self.queueLimit else { continue }
-            seen[session.id] = session.stateSince
+            seen[session.id] = completedAt
             pending.append(Notice(session: session, detectedAt: now))
         }
         if seen.count > Self.historyLimit {

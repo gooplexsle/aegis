@@ -3,7 +3,7 @@ import Foundation
 /// Installs the supported Codex lifecycle hooks into `~/.codex/hooks.json`.
 public struct CodexHookInstaller {
     public static let events = [
-        "PreModelRequest", "PostModelRequest", "SubagentStop"
+        "PreModelRequest", "PostModelRequest", "SubagentStop", "Stop"
     ]
     public static let marker = "--agent codex"
 

@@ -70,7 +70,7 @@ final class ObservedErrorTests: XCTestCase {
         XCTAssertTrue(stillFailed.primary?.hasPendingError == true)
     }
 
-    func testModelRequestRetryClearsOnlyItsPreviousAttemptFailure() async {
+    func testModelRequestRetryKeepsFailureVisibleUntilAcknowledged() async throws {
         await send(.modelRequestStart(requestID: "request-1", attempt: 1), seq: 100)
         await send(.modelRequestResult(requestID: "request-1", attempt: 1, status: "failed",
                                        error: "provider timeout"),
@@ -80,9 +80,9 @@ final class ObservedErrorTests: XCTestCase {
 
         await send(.modelRequestStart(requestID: "request-1", attempt: 2), seq: 300)
         let retrying = await store.current
-        XCTAssertEqual(retrying.state, .thinking)
+        XCTAssertEqual(retrying.state, .error)
         XCTAssertEqual(retrying.primary?.activeModelRequestAttempt, 2)
-        XCTAssertFalse(retrying.primary?.hasPendingError ?? true)
+        XCTAssertTrue(retrying.primary?.hasPendingError ?? false)
 
         await send(.modelRequestResult(requestID: "request-1", attempt: 2, status: "failed",
                                        error: "retry failed"),
@@ -101,9 +101,16 @@ final class ObservedErrorTests: XCTestCase {
         await send(.modelRequestResult(requestID: "request-1", attempt: 3, status: "completed",
                                        error: nil),
                    seq: 700, key: "request-1:3:completion")
-        let resolved = await store.current
-        XCTAssertEqual(resolved.state, .thinking)
-        XCTAssertFalse(resolved.primary?.hasPendingError ?? true)
+        let stillVisible = await store.current
+        XCTAssertEqual(stillVisible.state, .error)
+        XCTAssertTrue(stillVisible.primary?.hasPendingError ?? false,
+                      "A later success cannot dismiss an unread failure")
+
+        let errorID = try XCTUnwrap(stillVisible.primary?.pendingErrorID)
+        await store.acknowledgeError(sessionID: "codex:s1", errorID: errorID)
+        let acknowledged = await store.current
+        XCTAssertEqual(acknowledged.state, .thinking)
+        XCTAssertFalse(acknowledged.primary?.hasPendingError ?? true)
     }
 
     func testOutOfOrderModelRequestHooksCannotRestoreOldFailureOrActiveAttempt() async {
@@ -113,35 +120,37 @@ final class ObservedErrorTests: XCTestCase {
         await send(.modelRequestStart(requestID: "request-1", attempt: 2))
 
         let retrying = await store.current
+        XCTAssertEqual(retrying.state, .error)
         XCTAssertEqual(retrying.primary?.activeModelRequestAttempt, 2)
-        XCTAssertFalse(retrying.primary?.hasPendingError ?? true)
+        XCTAssertTrue(retrying.primary?.hasPendingError ?? false)
 
         // Sequence zero models missing transport timestamps; attempt numbers are
         // the only ordering information for asynchronous hook deliveries.
         await send(.modelRequestResult(requestID: "request-1", attempt: 1, status: "failed",
                                        error: "late failure"), key: "late-failure")
         let afterOldFailure = await store.current
-        XCTAssertEqual(afterOldFailure.state, .thinking)
+        XCTAssertEqual(afterOldFailure.state, .error)
         XCTAssertEqual(afterOldFailure.primary?.activeModelRequestAttempt, 2)
-        XCTAssertFalse(afterOldFailure.primary?.hasPendingError ?? true)
+        XCTAssertTrue(afterOldFailure.primary?.hasPendingError ?? false)
 
         await send(.modelRequestResult(requestID: "request-1", attempt: 2, status: "completed",
                                        error: nil))
         let completed = await store.current
         XCTAssertNil(completed.primary?.activeModelRequestID)
-        XCTAssertFalse(completed.primary?.hasPendingError ?? true)
+        XCTAssertTrue(completed.primary?.hasPendingError ?? false)
 
         // A terminal result wins over a late PreModelRequest for that attempt.
         await send(.modelRequestStart(requestID: "request-1", attempt: 2))
         let afterLateStart = await store.current
         XCTAssertNil(afterLateStart.primary?.activeModelRequestID)
         XCTAssertEqual(afterLateStart.primary?.activeModelRequestAttempt, 0)
+        XCTAssertTrue(afterLateStart.primary?.hasPendingError ?? false)
 
         // Nor can an old failure arrive after the retry succeeded and reappear.
         await send(.modelRequestResult(requestID: "request-1", attempt: 1, status: "failed",
                                        error: "late failure replay"), key: "late-failure-replay")
         let afterReplay = await store.current
-        XCTAssertFalse(afterReplay.primary?.hasPendingError ?? true)
+        XCTAssertTrue(afterReplay.primary?.hasPendingError ?? false)
     }
 
     func testRepeatedModelFailureCannotReappearAfterAcknowledgement() async throws {
@@ -167,6 +176,33 @@ final class ObservedErrorTests: XCTestCase {
         let retained = await store.current.primary
         XCTAssertEqual(retained?.errorID, subagentError)
         XCTAssertTrue(retained?.pendingErrorMessage?.contains("subagent failed") == true)
+    }
+
+    func testStopIsRecordedBehindStickyErrorAfterDoneHoldExpires() async throws {
+        await send(.modelRequestResult(requestID: "request-1", attempt: 1, status: "failed",
+                                       error: "provider timeout"), key: "request-1:1")
+        let errorSnapshot = await store.current
+        let errorID = try XCTUnwrap(errorSnapshot.primary?.pendingErrorID)
+
+        clock.advance(1)
+        let stoppedAt = clock.now
+        await send(.stop, seq: 200, key: "stop:turn-1")
+        let stopped = await store.current
+        XCTAssertTrue(stopped.primary?.hasPendingError ?? false)
+        XCTAssertEqual(stopped.primary?.lastCompletedTurnAt, stoppedAt)
+
+        clock.advance(3)
+        await store.tick()
+        let afterDoneHold = await store.current
+        XCTAssertEqual(afterDoneHold.primary?.state, .error)
+        XCTAssertTrue(afterDoneHold.primary?.hasPendingError ?? false)
+        XCTAssertEqual(afterDoneHold.primary?.lastCompletedTurnAt, stoppedAt,
+                       "A sticky error overlay must not hide the independent Stop timestamp")
+
+        await store.acknowledgeError(sessionID: "codex:s1", errorID: errorID)
+        let acknowledged = await store.current
+        XCTAssertFalse(acknowledged.primary?.hasPendingError ?? true)
+        XCTAssertEqual(acknowledged.primary?.lastCompletedTurnAt, stoppedAt)
     }
 
     func testNewRequestFailureReplacesAnOlderRequestAlertRegardlessOfAttemptNumber() async throws {

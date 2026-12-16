@@ -18,6 +18,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var latestSnapshot = PetSnapshot.initial
     private var edgeHiding = PetEdgeHidingState()
     private var edgeHideTask: Task<Void, Never>?
+    private var completionPresentation = CompletionPresentation()
     private var pointerInsidePanel = false
 
     private lazy var errorHistoryPopover = ErrorHistoryPopoverController { [weak self] ids in
@@ -247,32 +248,66 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func didReceive(_ snapshot: PetSnapshot) {
         guard !isTerminating else { return }
         latestSnapshot = snapshot
-        renderer.apply(snapshot)
+        completionPresentation.observe(snapshot, now: Date())
+        updatePresentation()
         errorHistoryPopover.update(records: snapshot.errorRecords)
 
+        petView.updateMousePassThrough(mouse: petView.canvasPoint(fromScreen: NSEvent.mouseLocation))
+    }
+
+    private func updatePresentation() {
+        let snapshot = latestSnapshot
         let hadPendingError = edgeHiding.hasPendingError
+        let hadCompletionNotice = edgeHiding.hasCompletionNotice
         let hasPendingError = snapshot.sessions.contains(where: \.hasPendingError)
+        let hasCompletionNotice = completionPresentation.visibleNotice(in: snapshot) != nil
         edgeHiding.setPendingError(hasPendingError)
-        if hasPendingError, edgeHiding.dock != nil {
-            edgeHiding.reveal()
+        edgeHiding.setCompletionNotice(hasCompletionNotice)
+        if hadPendingError != hasPendingError || hadCompletionNotice != hasCompletionNotice {
+            edgeHideTask?.cancel()
+            if hasPendingError || hasCompletionNotice {
+                edgeHiding.reveal()
+            } else if (hadPendingError && !hasPendingError)
+                        || (hadCompletionNotice && !hasCompletionNotice) {
+                // Keep the icon steady during the click; the normal pointer
+                // leave rule retracts it after the user has viewed the notice.
+                edgeHiding.reveal()
+            }
             applyEdgePlacement(animated: true)
-        } else if hadPendingError, !hasPendingError, edgeHiding.dock != nil {
-            scheduleEdgeHide()
+            if !edgeHiding.isPinnedOpen { scheduleEdgeHide() }
         }
 
+        renderer.apply(completionPresentation.renderingSnapshot(from: snapshot))
+        if completionPresentation.takeWindowRevealRequest(in: snapshot), !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
         petView.updateMousePassThrough(mouse: petView.canvasPoint(fromScreen: NSEvent.mouseLocation))
     }
 
     private func handleClick(_ target: HitTarget) {
         switch target {
         case .pet:
-            let isCollapsedAtEdge = petView.collapsedEdge != nil
-            // Opening history leaves reminders pending. Deletion only acknowledges
-            // reminders matching the records selected at click time.
-            let anchorRect = isCollapsedAtEdge ? petView.bounds : Canvas.avatarFrame
-            errorHistoryPopover.toggle(anchor: petView, anchorRect: anchorRect)
+            viewErrorHistory()
         case .bubble:
-            // Dismiss the current reminder while keeping its history record.
+            let completionID = completionPresentation.visibleNotice(in: latestSnapshot)?.id
+            switch Self.bubbleAcknowledgement(in: latestSnapshot, displayedCompletionID: completionID) {
+            case .completion(let id):
+                if completionPresentation.acknowledge(id, in: latestSnapshot) { updatePresentation() }
+            case .error:
+                viewErrorHistory()
+            case nil:
+                break
+            }
+        }
+    }
+
+    private func viewErrorHistory() {
+        let wasVisible = errorHistoryPopover.isVisible
+        let anchorRect = petView.collapsedEdge != nil ? petView.bounds : Canvas.avatarFrame
+        errorHistoryPopover.toggle(anchor: petView, anchorRect: anchorRect)
+        if !wasVisible {
+            // Viewing the history acknowledges the displayed reminder. Its
+            // persistent record remains available in the panel.
             acknowledgeFocusedError()
         }
     }

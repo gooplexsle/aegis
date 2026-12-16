@@ -62,7 +62,7 @@ final class PendingErrorFocusTests: XCTestCase {
 
     func testCompletionBubbleClickDoesNotAcknowledgeABackgroundError() {
         let now = Date(timeIntervalSince1970: 1_000)
-        let completionID = CompletionPresentation.Notice.ID(sessionID: "codex:completed", stateSince: now)
+        let completionID = CompletionPresentation.Notice.ID(sessionID: "codex:completed", completedAt: now)
         var failed = SessionInfo(id: "codex:failed", cwd: "/projects/failed", now: now)
         failed.state = .error
         failed.hasPendingError = true

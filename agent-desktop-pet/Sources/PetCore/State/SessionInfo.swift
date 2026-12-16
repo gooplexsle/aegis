@@ -20,6 +20,8 @@ public struct SessionInfo: Sendable, Equatable, Identifiable {
     public var stateSince: Date
     public var startedAt: Date
     public var lastEventAt: Date
+    /// Last explicit Codex Stop turn end, preserved separately from sticky error display state.
+    public var lastCompletedTurnAt: Date?
     /// 当前（或最近一次）工具。
     public var tool: ToolInfo?
     /// 等待态的提示内容：待确认的工具 / 待回答的问题。

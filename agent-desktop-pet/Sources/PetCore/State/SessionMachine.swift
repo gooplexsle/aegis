@@ -148,11 +148,6 @@ struct SessionMachine {
             openTools.removeAll()
             info.activeModelRequestID = requestID
             info.activeModelRequestAttempt = attempt
-            if pendingError?.isModelRequest == true,
-               pendingError?.modelRequestID == requestID,
-               attempt > (pendingError?.modelRequestAttempt ?? 0) {
-                pendingError = nil
-            }
             set(.thinking, now: now)
         case .modelRequestResult(let requestID, let attempt, let status, let error):
             if info.activeModelRequestID == requestID, info.activeModelRequestAttempt <= attempt {
@@ -169,10 +164,6 @@ struct SessionMachine {
                                                 modelRequestAttempt: attempt, source: .mainAgent,
                                                 agentID: nil, agentType: nil)
                 }
-            } else if pendingError?.isModelRequest == true,
-                      pendingError?.modelRequestID == requestID,
-                      attempt >= (pendingError?.modelRequestAttempt ?? 0) {
-                pendingError = nil
             }
         case .subagentStart(let agentID, let agentType):
             info.activeSubagents[agentID] = agentType
@@ -224,6 +215,7 @@ struct SessionMachine {
             set(.streaming, now: now, then: final ? (rules.streamFinalHold, .thinking) : nil)
         case .stop:
             clearTransientActivity()
+            info.lastCompletedTurnAt = now
             set(.done, now: now, then: (rules.doneHold, .idle))
         case .errorObserved(let message, let tool):
             let isSubagent = tool?.name == "Subagent"

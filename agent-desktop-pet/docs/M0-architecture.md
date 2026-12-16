@@ -48,19 +48,24 @@ HTTP header 名在接收器中归一化为小写。`PetEventDecoder.decode(_:)` 
 
 ## Codex hooks
 
-`CodexHookInstaller` 把 3 种错误相关 command hooks 合并到 Codex home 的 `hooks.json`，默认目录为 `~/.codex/`；设置 `CODEX_HOME` 时使用该目录。安装时清除旧版 PetX / Aegis hook，再加入当前 3 个；其他条目保留，并在修改前备份。
+`CodexHookInstaller` 把 4 种 command hooks 合并到 Codex home 的 `hooks.json`，默认目录为 `~/.codex/`；设置 `CODEX_HOME` 时使用该目录。安装时清除旧版 PetX / Aegis hook，再加入当前 4 个；其他条目保留，并在修改前备份。
+
+Codex CLI `0.177.4` 定义 14 种 hook 事件：`PreModelRequest`、`PostModelRequest`、`PreToolUse`、`PermissionRequest`、`PostToolUse`、`PreCompact`、`PostCompact`、`SessionStart`、`SessionEnd`、`UserPromptSubmit`、`SubagentStart`、`SubagentStop`、`Stop`、`Interrupt`。Aegis 只注册需要的四种。完整事件名见 [Codex 0.177.4 HookEventName schema](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/app-server-protocol/schema/typescript/v2/HookEventName.ts)。
+
+各事件用途、matcher 和执行规则见[完整 hook 清单](codex-hooks.md)。
 
 `pet-hook.zsh` 读取标准输入 JSON 并转发到本地接收器。端口与 token 保存在权限为 `0600` 的 curl 配置中，token 不放入命令行参数。
 
 | Codex hook | Aegis 行为 |
 | --- | --- |
-| `PreModelRequest` | 同一请求开始下一次 attempt 时清除上一次失败提醒 |
-| `PostModelRequest` | 主线程 sampling 请求失败时建立提醒，成功或取消时清除同一请求提醒 |
+| `PreModelRequest` | 记录同一请求下一次 attempt 的开始，不确认旧失败提醒 |
+| `PostModelRequest` | 主线程 sampling 请求失败时建立提醒；提醒保持显示，直到用户点击查看 |
 | `SubagentStop` | 子代理最终消息被启发式规则判断为失败时建立提醒 |
+| `Stop` | assistant turn 结束时建立完成通知，逐个点击确认 |
 
 ### 模型请求事件边界
 
-Codex command hooks 提供 `PreModelRequest` 和 `PostModelRequest`。后者携带 `status`（`completed`、`failed`、`cancelled`）、`error`、`request_id`、`attempt_number`、`kind` 和子代理身份字段，可观察单次模型请求 attempt 的结果。Aegis 只接收无子代理身份的主 Codex 线程 `kind=sampling` 请求，并按 `thread_id` 关联会话。同一 request 开始下一次 attempt 时清除旧提醒，失败结果建立新提醒，非失败结果清除同一 request 的提醒。单次 attempt 失败不证明整个 assistant turn 最终失败。对应的 CLI 实现见 [model_request.rs](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/events/model_request.rs)。
+Codex command hooks 提供 `PreModelRequest` 和 `PostModelRequest`。后者携带 `status`（`completed`、`failed`、`cancelled`）、`error`、`request_id`、`attempt_number`、`kind` 和子代理身份字段，可观察单次模型请求 attempt 的结果。Aegis 只接收无子代理身份的主 Codex 线程 `kind=sampling` 请求，并按 `thread_id` 关联会话。失败结果建立待查看提醒，后续重试或成功不会清除它；用户点击图标或错误气泡查看错误历史后才确认提醒。单次 attempt 失败不证明整个 assistant turn 最终失败。对应的 CLI 实现见 [model_request.rs](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/events/model_request.rs)。
 
 `attempt_number` 可用于显示请求重试进展，但单次 `status=failed` 只表示该次 attempt 失败，不足以判断整个 assistant turn 最终失败。
 
@@ -74,11 +79,11 @@ Codex command hooks 提供 `PreModelRequest` 和 `PostModelRequest`。后者携�
 
 ### 错误确认
 
-hooks-only runtime 不产生通用的 `.errorObserved` 事件；`PostModelRequest(status=failed)` 为失败 attempt 建立待确认提醒，`SubagentStop` 在最终消息被判为失败时建立提醒。新用户 prompt 不会确认错误。同一 request 后续重试或非失败结果清除对应模型请求提醒。
+hooks-only runtime 不产生通用的 `.errorObserved` 事件；`PostModelRequest(status=failed)` 为失败 attempt 建立待确认提醒，`SubagentStop` 在最终消息被判为失败时建立提醒。错误会一直展示到用户点击图标或错误气泡查看记录；重试、成功响应或新 prompt 都不会自动确认。`Stop` 用于产生完成通知，不会确认错误。
 
 `SimplePetRenderer` 从快照中选择一条待确认错误，用项目名作为标题，显示错误来自主代理还是子代理，并附上简短摘要。点击错误气泡可确认当前提醒，历史记录仍会保留。如果其他会话还有待确认的错误，气泡会继续显示下一条。
 
-点击 ChatGPT 图标可查看完整错误历史，不会确认待处理的提醒。可以逐条删除，也可以点击「清空全部」一次删除所有会话的历史记录。面板在点击时收集要删除的记录 ID，`StateStore` 只确认与这些 ID 匹配的提醒。操作期间收到的新错误会保留。
+点击 ChatGPT 图标或错误气泡会打开完整错误历史，并确认当前展示的错误提醒；历史记录仍保留。可以逐条删除，也可以点击「清空全部」一次删除所有会话的历史记录。面板在点击时收集要删除的记录 ID，`StateStore` 只确认与这些 ID 匹配的提醒。操作期间收到的新错误会保留。
 
 拖动结束时，窗口在距屏幕有效边缘 28 pt 内吸附。贴边把手在悬停和点击时都保持原位，点击后错误记录面板直接以把手为锚点。开始拖动把手或收到新的待确认错误时，窗口才恢复 260×260 pt 的透明画布，图标仍为 44×44 pt。气泡使用固定图层，待确认错误会让画布保持展开。提醒清除后，鼠标离开且记录面板和右键菜单都已关闭时，贴边窗口会延迟收回。图标与气泡以外的透明区域允许鼠标穿透。
 

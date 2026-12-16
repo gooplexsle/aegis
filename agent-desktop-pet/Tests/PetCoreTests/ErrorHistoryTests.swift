@@ -28,9 +28,10 @@ final class ErrorHistoryTests: XCTestCase {
                                     kind: .modelRequestStart(requestID: "request-1", attempt: 2),
                                     cwd: "/work/project"))
         records = await store.current.errorRecords
-        XCTAssertEqual(records.count, 2, "A retry clears the live reminder but leaves its history entry")
+        XCTAssertEqual(records.count, 2, "The first attempt remains in persistent history after a retry")
         var snapshot = await store.current
-        XCTAssertFalse(snapshot.sessions.first?.hasPendingError ?? true)
+        XCTAssertTrue(snapshot.sessions.first?.hasPendingError ?? false,
+                      "The unread failure remains visible while Codex retries")
 
         await store.ingest(PetEvent(sessionID: sessionID,
                                     kind: .modelRequestResult(requestID: "request-1", attempt: 2,
