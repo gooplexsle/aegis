@@ -1,4 +1,5 @@
 import XCTest
+import PetCore
 @testable import PetUI
 
 final class EdgeHidingTests: XCTestCase {
@@ -88,7 +89,7 @@ final class EdgeHidingTests: XCTestCase {
         }
     }
 
-    func testRevealedCanvasKeepsErrorBubbleFullyVisible() {
+    func testRevealedCanvasFitsWithinScreenWithMessageNotifications() {
         for edge in PetScreenEdge.allCases {
             let dock = PetEdgeDock(screenID: screen.id, edge: edge,
                                    expandedFrame: CGRect(x: -60, y: 18, width: 260, height: 260))
@@ -132,26 +133,7 @@ final class EdgeHidingTests: XCTestCase {
         XCTAssertEqual(PetEdgeGeometry.handleFrame(for: result, in: tiny).size, CGSize(width: 10, height: 20))
     }
 
-    func testPendingErrorPinsDockOpenAcrossHoverAndDragging() throws {
-        var state = PetEdgeHidingState()
-        let edge = try dock(-60, 300)
-        state.finishDrag(at: edge)
-        XCTAssertTrue(state.isCollapsed)
-        state.setPendingError(true)
-        XCTAssertFalse(state.isCollapsed)
-        state.pointerLeft()
-        XCTAssertFalse(state.isCollapsed, "An unacknowledged error must remain visible")
-        state.beginDrag()
-        state.finishDrag(at: edge)
-        XCTAssertFalse(state.isCollapsed, "Dragging to an edge cannot dismiss an error")
-        state.reveal()
-        state.setPendingError(false)
-        XCTAssertFalse(state.isCollapsed, "An acknowledgement click must not move the pet")
-        state.pointerLeft()
-        XCTAssertTrue(state.isCollapsed)
-    }
-
-    func testHoverAndUndockingDoNotCreateErrorOrDismissOne() throws {
+    func testHoverAndUndockingPreserveOnlyPointerAndDragState() throws {
         var state = PetEdgeHidingState()
         state.finishDrag(at: try dock(-60, 300))
         state.reveal()
@@ -166,41 +148,42 @@ final class EdgeHidingTests: XCTestCase {
         state.finishDrag(at: nil)
         XCTAssertFalse(state.isCollapsed)
         XCTAssertFalse(state.isDragging)
-        XCTAssertFalse(state.hasPendingError)
     }
 
-    func testCompletionRevealsDockAndPinsItAcrossPointerLeaveUntilAcknowledged() throws {
-        var state = PetEdgeHidingState()
+    func testMessageRecordsDoNotPinDockAndAvatarCanRevealItInPlace() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let error = PetErrorRecord(id: UUID(), sessionID: "error", project: "Failed",
+                                   source: .mainAgent, message: "provider timeout", occurredAt: now)
+        let completions = (1...4).map { index in
+            CompletionHistoryRecord(sessionID: "completion-\(index)", project: "Project \(index)",
+                                    completedAt: now.addingTimeInterval(TimeInterval(index)))
+        }
+        let snapshots = [
+            PetSnapshot(state: .error, stateSince: now, primary: nil, sessions: [], toolPulse: 0,
+                        notice: nil, errorRecords: [error]),
+            PetSnapshot(state: .done, stateSince: now, primary: nil, sessions: [], toolPulse: 0,
+                        notice: nil, completionRecords: completions),
+            PetSnapshot(state: .error, stateSince: now, primary: nil, sessions: [], toolPulse: 0,
+                        notice: nil, errorRecords: [error], completionRecords: completions)
+        ]
         let edge = try dock(-60, 300)
-        state.finishDrag(at: edge)
-        XCTAssertTrue(state.isCollapsed)
 
-        state.setCompletionNotice(true)
-        XCTAssertFalse(state.isCollapsed)
-        XCTAssertTrue(state.isPinnedOpen)
-        state.pointerLeft()
-        XCTAssertFalse(state.isCollapsed, "An old hide callback cannot collapse an active notice")
-        state.beginDrag()
-        state.finishDrag(at: edge)
-        XCTAssertFalse(state.isCollapsed, "Docking must not hide a still-active completion")
+        for snapshot in snapshots {
+            XCTAssertTrue(snapshot.errorRecords.count == 1 || snapshot.completionRecords.count == 4)
 
-        // AppController keeps it in place until the ordinary pointer rule runs.
-        state.reveal()
-        state.setCompletionNotice(false)
-        XCTAssertFalse(state.isCollapsed)
-        state.pointerLeft()
-        XCTAssertTrue(state.isCollapsed)
-    }
+            var state = PetEdgeHidingState()
+            state.finishDrag(at: edge)
+            state.pointerLeft()
+            XCTAssertTrue(state.isCollapsed)
+            XCTAssertEqual(state.dock, edge)
 
-    func testCompletionAcknowledgementCannotUnpinAnUnacknowledgedError() throws {
-        var state = PetEdgeHidingState()
-        state.finishDrag(at: try dock(-60, 300))
-        state.setCompletionNotice(true)
-        state.setPendingError(true)
-        state.setCompletionNotice(false)
-        state.pointerLeft()
-        XCTAssertFalse(state.isCollapsed)
-        XCTAssertTrue(state.hasPendingError)
-        XCTAssertTrue(state.isPinnedOpen)
+            state.reveal()
+            XCTAssertFalse(state.isCollapsed)
+            XCTAssertEqual(state.dock, edge)
+
+            state.pointerLeft()
+            XCTAssertTrue(state.isCollapsed)
+            XCTAssertEqual(state.dock, edge)
+        }
     }
 }

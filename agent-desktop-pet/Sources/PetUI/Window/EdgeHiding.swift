@@ -96,8 +96,7 @@ enum PetEdgeGeometry {
         return CGRect(origin: origin, size: size)
     }
 
-    /// Reveals the full canvas, including error bubbles, inside the usable area.
-    /// The original docking position is retained separately for the next hide.
+    /// Reveals the full canvas inside the usable area while retaining the dock.
     static func revealedFrame(for dock: PetEdgeDock, in screen: PetEdgeScreen) -> CGRect {
         let visible = screen.visibleFrame
         let frame = dock.expandedFrame
@@ -132,17 +131,12 @@ enum PetEdgeGeometry {
     }
 }
 
-/// Pending errors pin the pet open independently of the displayed aggregate
-/// state, which may currently be waiting for approval in a different session.
 struct PetEdgeHidingState: Equatable {
     private(set) var dock: PetEdgeDock?
-    private(set) var hasPendingError = false
-    private(set) var hasCompletionNotice = false
     private(set) var isRevealed = false
     private(set) var isDragging = false
 
-    var isPinnedOpen: Bool { hasPendingError || hasCompletionNotice }
-    var isCollapsed: Bool { dock != nil && !isRevealed && !isPinnedOpen && !isDragging }
+    var isCollapsed: Bool { dock != nil && !isRevealed && !isDragging }
 
     mutating func finishDrag(at dock: PetEdgeDock?) {
         self.dock = dock
@@ -162,10 +156,6 @@ struct PetEdgeHidingState: Equatable {
         guard !isDragging else { return }
         isRevealed = false
     }
-
-    mutating func setPendingError(_ value: Bool) { hasPendingError = value }
-
-    mutating func setCompletionNotice(_ value: Bool) { hasCompletionNotice = value }
 
     mutating func relocate(to dock: PetEdgeDock) { self.dock = dock }
 }

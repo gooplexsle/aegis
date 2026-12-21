@@ -1,6 +1,6 @@
 import AppKit
 
-/// `PetX` starts the app; `PetX --snapshot <dir>` exports the static mascot and error bubbles.
+/// `PetX` starts the app; `PetX --snapshot <dir>` exports the mascot and message history previews.
 public enum PetApp {
     @MainActor
     public static func run() {

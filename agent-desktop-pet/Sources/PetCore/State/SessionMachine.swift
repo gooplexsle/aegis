@@ -15,6 +15,9 @@ struct SessionMachine {
     private var timer: (at: Date, to: PetState)?
     private var removalDeadline: Date?
     private var pendingError: PendingError?
+    /// Attempts remain provisional until the turn ends or its existing inactivity timeout expires.
+    private var provisionalModelError: PendingError?
+    private var finalizedModelFailureInTurn = false
 
     private static let modelRequestProgressLimit = 128
 
@@ -29,7 +32,6 @@ struct SessionMachine {
         let message: String?
         let tool: ToolInfo?
         let modelRequestID: String?
-        let isModelRequest: Bool
         let modelRequestAttempt: Int
         let source: PetErrorSource
         let agentID: String?
@@ -59,6 +61,18 @@ struct SessionMachine {
     /// 会话已结束也要保留未确认的错误，同时避免反复调度已过期的删除期限。
     var removeAt: Date? { pendingError == nil ? removalDeadline : nil }
 
+    func shouldRemove(at time: Date, rules: StateRules) -> Bool {
+        guard let deadline = retirementDeadline(rules: rules) else { return false }
+        return time >= deadline
+    }
+
+    private func retirementDeadline(rules: StateRules) -> Date? {
+        guard pendingError == nil else { return nil }
+        if let removalDeadline { return removalDeadline }
+        guard info.state == .idle else { return nil }
+        return max(info.stateSince, info.lastEventAt).addingTimeInterval(rules.idleRemoveAfter)
+    }
+
     init(id: String, cwd: String?, now: Date) {
         info = SessionInfo(id: id, cwd: cwd, now: now)
     }
@@ -71,6 +85,18 @@ struct SessionMachine {
 
     /// 应用事件，返回展示信息是否变化。
     mutating func apply(_ event: PetEvent, rules: StateRules, now: Date) -> Bool {
+        // Child-agent failures never enter the reminder or deduplication state.
+        if case .errorObserved(_, let tool) = event.kind, tool?.name == "Subagent" { return false }
+        if case .subagentStop(let agentID, _, _) = event.kind {
+            guard info.activeSubagents[agentID] != nil else { return false }
+            if let key = event.dedupeKey {
+                if seenKeys.contains(key) { return false }
+                seenKeys.insert(key)
+            }
+            let before = displayInfo
+            info.activeSubagents[agentID] = nil
+            return displayInfo != before
+        }
         if let key = event.dedupeKey {
             if seenKeys.contains(key) { return false }
             seenKeys.insert(key)
@@ -114,7 +140,11 @@ struct SessionMachine {
             set(timer.to, now: now)
             return true
         }
-        if info.state.isWorking, now.timeIntervalSince(info.lastEventAt) >= rules.inactivityTimeout {
+        // A live retry may legitimately take longer than the inactivity timeout.
+        if info.state.isWorking,
+           !(provisionalModelError != nil && info.activeModelRequestID != nil),
+           now.timeIntervalSince(info.lastEventAt) >= rules.inactivityTimeout {
+            finalizeProvisionalModelError()
             clearTransientActivity()
             set(.idle, now: now)
             return true
@@ -123,13 +153,15 @@ struct SessionMachine {
     }
 
     func nextDeadline(rules: StateRules) -> Date? {
-        var dates: [Date] = []
-        if let timer { dates.append(timer.at) }
-        if let removeAt { dates.append(removeAt) }
-        if info.state.isWorking {
-            dates.append(info.lastEventAt.addingTimeInterval(rules.inactivityTimeout))
+        var next = timer?.at
+        if let deadline = retirementDeadline(rules: rules), next == nil || deadline < next! {
+            next = deadline
         }
-        return dates.min()
+        if info.state.isWorking, !(provisionalModelError != nil && info.activeModelRequestID != nil) {
+            let deadline = info.lastEventAt.addingTimeInterval(rules.inactivityTimeout)
+            if next == nil || deadline < next! { next = deadline }
+        }
+        return next
     }
 
     // MARK: - 转移表（见 docs/M0-architecture.md §6）
@@ -138,44 +170,49 @@ struct SessionMachine {
         let waiting = info.state.isWaiting
         switch kind {
         case .sessionStart:
+            finalizedModelFailureInTurn = false
+            provisionalModelError = nil
             removalDeadline = nil
             set(.idle, now: now)
         case .promptSubmit:
+            finalizedModelFailureInTurn = false
+            provisionalModelError = nil
             clearTransientActivity()
             info.waitingText = nil
             set(.thinking, now: now)
         case .modelRequestStart(let requestID, let attempt):
+            finalizedModelFailureInTurn = false
             openTools.removeAll()
             info.activeModelRequestID = requestID
             info.activeModelRequestAttempt = attempt
             set(.thinking, now: now)
         case .modelRequestResult(let requestID, let attempt, let status, let error):
+            finalizedModelFailureInTurn = false
             if info.activeModelRequestID == requestID, info.activeModelRequestAttempt <= attempt {
                 info.activeModelRequestID = nil
                 info.activeModelRequestAttempt = 0
             }
             if status == "failed" {
+                if !waiting { set(.thinking, now: now) }
                 let detail = error.map { "：\($0)" } ?? ""
                 let message = "Codex 模型请求第 \(attempt) 次失败\(detail)"
-                let sameRequest = pendingError?.isModelRequest == true && pendingError?.modelRequestID == requestID
-                if !sameRequest || attempt >= (pendingError?.modelRequestAttempt ?? 0) {
-                    pendingError = PendingError(occurredAt: now, message: message, tool: nil,
-                                                modelRequestID: requestID, isModelRequest: true,
-                                                modelRequestAttempt: attempt, source: .mainAgent,
-                                                agentID: nil, agentType: nil)
+                let sameRequest = provisionalModelError?.modelRequestID == requestID
+                if !sameRequest || attempt >= (provisionalModelError?.modelRequestAttempt ?? 0) {
+                    provisionalModelError = PendingError(occurredAt: now, message: message, tool: nil,
+                                                         modelRequestID: requestID,
+                                                         modelRequestAttempt: attempt, source: .mainAgent,
+                                                         agentID: nil, agentType: nil)
                 }
+            } else if ["completed", "cancelled"].contains(status),
+                      provisionalModelError?.modelRequestID == requestID,
+                      attempt >= (provisionalModelError?.modelRequestAttempt ?? 0) {
+                provisionalModelError = nil
             }
         case .subagentStart(let agentID, let agentType):
             info.activeSubagents[agentID] = agentType
             set(.thinking, now: now)
-        case .subagentStop(let agentID, let agentType, let failure):
+        case .subagentStop(let agentID, _, _):
             info.activeSubagents[agentID] = nil
-            if let failure {
-                pendingError = PendingError(occurredAt: now, message: failure,
-                                            tool: ToolInfo(name: "Subagent", toolUseID: agentID),
-                                            modelRequestID: nil, isModelRequest: false, modelRequestAttempt: 0,
-                                            source: .subagent, agentID: agentID, agentType: agentType)
-            }
         case .compactStart(let trigger):
             info.compactingTrigger = trigger
             set(.thinking, now: now)
@@ -201,6 +238,7 @@ struct SessionMachine {
                 set(openTools.isEmpty ? .thinking : .toolRunning, now: now)
             }
         case .interrupt:
+            provisionalModelError = nil
             clearTransientActivity()
             set(.idle, now: now)
         case .permissionRequest(let tool):
@@ -214,21 +252,36 @@ struct SessionMachine {
             guard !waiting else { return }
             set(.streaming, now: now, then: final ? (rules.streamFinalHold, .thinking) : nil)
         case .stop:
+            finalizeProvisionalModelError()
             clearTransientActivity()
-            info.lastCompletedTurnAt = now
-            set(.done, now: now, then: (rules.doneHold, .idle))
+            if finalizedModelFailureInTurn {
+                set(.idle, now: now)
+            } else {
+                if let previous = info.lastCompletedTurnAt, previous >= now {
+                    info.lastCompletedTurnAt = previous.addingTimeInterval(0.000_001)
+                } else {
+                    info.lastCompletedTurnAt = now
+                }
+                set(.done, now: now, then: (rules.doneHold, .idle))
+            }
         case .errorObserved(let message, let tool):
-            let isSubagent = tool?.name == "Subagent"
-            let source: PetErrorSource = isSubagent ? .subagent : .mainAgent
+            provisionalModelError = nil
             pendingError = PendingError(occurredAt: now, message: message, tool: tool, modelRequestID: nil,
-                                        isModelRequest: false, modelRequestAttempt: 0, source: source,
-                                        agentID: isSubagent ? tool?.toolUseID : nil,
-                                        agentType: nil)
+                                        modelRequestAttempt: 0, source: .mainAgent,
+                                        agentID: nil, agentType: nil)
         case .sessionEnd:
+            finalizeProvisionalModelError()
             clearTransientActivity()
             set(.offline, now: now)
             removalDeadline = now.addingTimeInterval(rules.offlineRemoveAfter)
         }
+    }
+
+    private mutating func finalizeProvisionalModelError() {
+        guard let provisionalModelError else { return }
+        pendingError = provisionalModelError
+        self.provisionalModelError = nil
+        finalizedModelFailureInTurn = true
     }
 
     static func merge(_ old: TerminalIdentity?, _ new: TerminalIdentity) -> TerminalIdentity {

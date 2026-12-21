@@ -15,7 +15,7 @@ public struct CodexHookDecoder: Sendable {
             return modelRequestStart(payload: payload, request: request).map { [$0] } ?? []
         }
         if eventName == "SubagentStop" {
-            return subagentFailure(payload: payload, request: request).map { [$0] } ?? []
+            return subagentStop(payload: payload, request: request).map { [$0] } ?? []
         }
         if eventName == "PostModelRequest" {
             return modelRequestResult(payload: payload, request: request).map { [$0] } ?? []
@@ -33,7 +33,7 @@ public struct CodexHookDecoder: Sendable {
 
     private func modelRequestStart(payload: [String: Any], request: HookRequest) -> PetEvent? {
         guard EventPayloadDecoding.string(payload["kind"]) == "sampling",
-              EventPayloadDecoding.firstString(payload, keys: ["agent_id", "agent_type"]) == nil,
+              EventPayloadDecoding.firstString(payload, keys: ["agent_id", "agent_type", "agentId", "agentType"]) == nil,
               let threadID = EventPayloadDecoding.firstString(payload, keys: ["thread_id"]),
               let requestID = EventPayloadDecoding.firstString(payload, keys: ["request_id"]),
               let attempt = EventPayloadDecoding.integer(payload["attempt_number"]), attempt > 0 else { return nil }
@@ -47,7 +47,7 @@ public struct CodexHookDecoder: Sendable {
 
     private func modelRequestResult(payload: [String: Any], request: HookRequest) -> PetEvent? {
         guard EventPayloadDecoding.string(payload["kind"]) == "sampling",
-              EventPayloadDecoding.firstString(payload, keys: ["agent_id", "agent_type"]) == nil,
+              EventPayloadDecoding.firstString(payload, keys: ["agent_id", "agent_type", "agentId", "agentType"]) == nil,
               let threadID = EventPayloadDecoding.firstString(payload, keys: ["thread_id"]),
               let requestID = EventPayloadDecoding.firstString(payload, keys: ["request_id"]),
               let attempt = EventPayloadDecoding.integer(payload["attempt_number"]), attempt > 0,
@@ -63,21 +63,14 @@ public struct CodexHookDecoder: Sendable {
                         receivedAt: request.receivedAt)
     }
 
-    private func subagentFailure(payload: [String: Any], request: HookRequest) -> PetEvent? {
+    private func subagentStop(payload: [String: Any], request: HookRequest) -> PetEvent? {
         guard let sessionID = sessionID(in: payload),
               let agentID = EventPayloadDecoding.firstString(payload, keys: ["agent_id"]),
               let agentType = EventPayloadDecoding.firstString(payload, keys: ["agent_type"]) else { return nil }
-        let message = EventPayloadDecoding.firstString(payload, keys: ["last_assistant_message"])?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let status = EventPayloadDecoding.firstString(payload, keys: ["status", "outcome"])?.lowercased()
-        let statusReportsFailure = status.map { ["failed", "error", "errored"].contains($0) } ?? false
-        let failure = statusReportsFailure || Self.explicitlyReportsFailure(message)
-            ? "Codex 子代理 \(agentType) 失败：\(message.map { String($0.prefix(600)) } ?? "未提供错误详情")"
-            : nil
         let turnID = EventPayloadDecoding.firstString(payload, keys: ["turn_id"]) ?? ""
         let dedupeKey = "codex-subagent-stop:\(sessionID.utf8.count):\(sessionID):\(turnID.utf8.count):\(turnID):\(agentID.utf8.count):\(agentID)"
         return PetEvent(sessionID: "codex:\(sessionID)", seq: EventPayloadDecoding.sequence(request.headers),
-                        kind: .subagentStop(agentID: agentID, agentType: agentType, failure: failure),
+                        kind: .subagentStop(agentID: agentID, agentType: agentType, failure: nil),
                         cwd: EventPayloadDecoding.string(payload["cwd"]),
                         terminal: EventPayloadDecoding.terminalIdentity(request.headers), dedupeKey: dedupeKey,
                         receivedAt: request.receivedAt)
@@ -85,17 +78,6 @@ public struct CodexHookDecoder: Sendable {
 
     private func sessionID(in payload: [String: Any]) -> String? {
         EventPayloadDecoding.firstString(payload, keys: ["session_id", "sessionId", "sessionID"])
-    }
-
-    private static func explicitlyReportsFailure(_ message: String?) -> Bool {
-        guard let message else { return false }
-        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let failureMarkers = [
-            "error:", "failed:", "failure:", "exception:", "❌",
-            "subagent failed", "agent failed", "task failed", "failed to ",
-            "could not complete", "couldn't complete", "unable to complete", "unable to finish"
-        ]
-        return failureMarkers.contains(where: normalized.contains)
     }
 
     private func eventKind(_ event: String, payload: [String: Any]) -> PetEventKind? {

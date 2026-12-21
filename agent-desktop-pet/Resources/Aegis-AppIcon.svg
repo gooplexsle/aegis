@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="148" y1="92" x2="876" y2="964" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#252D58"/>
+      <stop offset="0.55" stop-color="#191B3B"/>
+      <stop offset="1" stop-color="#111329"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(310 172) rotate(55) scale(810 730)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#545CA8" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#545CA8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyan" x1="270" y1="290" x2="508" y2="638" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#71EDFA"/>
+      <stop offset="0.48" stop-color="#38C3F2"/>
+      <stop offset="1" stop-color="#2783EA"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="512" y1="206" x2="746" y2="604" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B090FF"/>
+      <stop offset="0.5" stop-color="#8367FB"/>
+      <stop offset="1" stop-color="#5A4EE3"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="298" y1="548" x2="536" y2="822" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#318FED"/>
+      <stop offset="1" stop-color="#4154D7"/>
+    </linearGradient>
+    <linearGradient id="base" x1="734" y1="574" x2="512" y2="822" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#997BFF"/>
+      <stop offset="1" stop-color="#6655E6"/>
+    </linearGradient>
+    <linearGradient id="aperture" x1="416" y1="348" x2="602" y2="790" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1F2447"/>
+      <stop offset="1" stop-color="#151730"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="220" y1="90" x2="810" y2="940" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7B3FF" stop-opacity="0.22"/>
+      <stop offset="0.45" stop-color="#A7B3FF" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#A7B3FF" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="202" fill="url(#background)"/>
+  <rect x="64" y="64" width="896" height="896" rx="202" fill="url(#light)"/>
+  <rect x="65" y="65" width="894" height="894" rx="201" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  <path d="M512 202 780 306 734 616 512 822 290 616 244 306Z" fill="url(#blue)"/>
+  <path d="M244 306 512 202 512 424 392 588 290 616Z" fill="url(#cyan)"/>
+  <path d="M512 202 780 306 734 616 632 588 512 424Z" fill="url(#violet)"/>
+  <path d="M290 616 392 588 512 696 512 822Z" fill="url(#blue)"/>
+  <path d="M632 588 734 616 512 822 512 696Z" fill="url(#base)"/>
+  <path d="M512 348 410 546 614 546Z" fill="url(#aperture)"/>
+  <path d="M466 646 558 646 602 718 512 786 422 718Z" fill="url(#aperture)"/>
+  <path d="M244 306 512 202 780 306" fill="none" stroke="#DCF6FF" stroke-opacity="0.26" stroke-width="2" stroke-linejoin="round"/>
+</svg>

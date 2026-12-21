@@ -41,9 +41,10 @@ final class CodexIntegrationTests: XCTestCase {
     func testCodexInstallIsIdempotentAndUninstallRestoresExistingConfig() throws {
         XCTAssertTrue(CodexHookInstaller.events.contains("PreModelRequest"))
         XCTAssertTrue(CodexHookInstaller.events.contains("PostModelRequest"))
-        XCTAssertTrue(CodexHookInstaller.events.contains("SubagentStop"))
+        XCTAssertFalse(CodexHookInstaller.events.contains("SubagentStop"))
         XCTAssertTrue(CodexHookInstaller.events.contains("Stop"))
-        XCTAssertEqual(CodexHookInstaller.events, ["PreModelRequest", "PostModelRequest", "SubagentStop", "Stop"])
+        XCTAssertEqual(CodexHookInstaller.events, ["PreModelRequest", "PostModelRequest", "Stop"])
+        XCTAssertEqual(CodexHookInstaller.events.count, 3)
 
         try FileManager.default.createDirectory(at: paths.codexHome, withIntermediateDirectories: true)
         let original = Data(#"{"featureFlag":true,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#.utf8)
@@ -56,6 +57,7 @@ final class CodexIntegrationTests: XCTestCase {
 
         let installed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: paths.codexHooks)) as? [String: Any])
         let hooks = try XCTUnwrap(installed["hooks"] as? [String: Any])
+        XCTAssertNil(hooks["SubagentStop"])
         for event in CodexHookInstaller.events {
             let groups = try XCTUnwrap(hooks[event] as? [[String: Any]])
             let ownHooks = groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
@@ -72,6 +74,44 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertEqual(try installer.status(), .installed)
         XCTAssertGreaterThan(try installer.uninstall(), 0)
         XCTAssertEqual(try Data(contentsOf: paths.codexHooks), original)
+    }
+
+    func testCodexInstallRemovesLegacySubagentStopAndPreservesThirdPartyHooks() throws {
+        try FileManager.default.createDirectory(at: paths.codexHome, withIntermediateDirectories: true)
+        let installer = CodexHookInstaller(paths: paths)
+        let legacyHook: [String: Any] = [
+            "type": "command", "command": installer.hookCommand, "async": true, "timeout": 1
+        ]
+        let thirdPartyHook: [String: Any] = [
+            "type": "command", "command": "echo keep-subagent", "timeout": 10
+        ]
+        let original: [String: Any] = [
+            "featureFlag": true,
+            "hooks": [
+                "SubagentStop": [
+                    ["matcher": "worker", "hooks": [legacyHook, thirdPartyHook]],
+                    ["hooks": [legacyHook]]
+                ]
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: original).write(to: paths.codexHooks)
+
+        try installer.install(config: AppConfig(token: String(repeating: "a", count: 64)))
+
+        let installed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: paths.codexHooks)) as? [String: Any])
+        XCTAssertEqual(installed["featureFlag"] as? Bool, true)
+        let hooks = try XCTUnwrap(installed["hooks"] as? [String: Any])
+        let groups = try XCTUnwrap(hooks["SubagentStop"] as? [[String: Any]])
+        XCTAssertEqual(groups.count, 1, "An Aegis-only legacy group must be removed")
+        XCTAssertEqual(groups.first?["matcher"] as? String, "worker")
+        let retained = try XCTUnwrap(groups.first?["hooks"] as? [[String: Any]])
+        XCTAssertEqual(retained.count, 1)
+        XCTAssertEqual(NSDictionary(dictionary: retained[0]), NSDictionary(dictionary: thirdPartyHook))
+        let ownHooks = hooks.values.flatMap { $0 as? [[String: Any]] ?? [] }
+            .flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
+            .filter { ($0["command"] as? String)?.contains(CodexHookInstaller.marker) == true }
+        XCTAssertEqual(ownHooks.count, 3, "Only the three current Aegis events remain installed")
+        XCTAssertEqual(try installer.status(), .installed)
     }
 
     func testCodexHookScriptRequiresExplicitCodexIdentity() throws {
@@ -177,10 +217,27 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertEqual(result.kind, .modelRequestResult(requestID: "request-1", attempt: 2,
                                                         status: "failed", error: "provider timeout"))
 
-        let subagentStart = try request(body: #"{"hook_event_name":"PreModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"child-thread","request_id":"child-request","attempt_number":1,"agent_id":"agent-1","agent_type":"worker"}"#)
-        let subagentResult = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"child-thread","request_id":"child-request","attempt_number":1,"status":"failed","agent_id":"agent-1","agent_type":"worker"}"#)
-        XCTAssertTrue(decoder.decode(subagentStart).isEmpty)
-        XCTAssertTrue(decoder.decode(subagentResult).isEmpty)
+    }
+
+    func testSubagentModelRequestHooksAreIgnored() throws {
+        let decoder = CodexHookDecoder()
+        for identityKey in ["agent_id", "agent_type", "agentId", "agentType"] {
+            for status in ["completed", "failed", "cancelled"] {
+                for eventName in ["PreModelRequest", "PostModelRequest"] {
+                    let payload: [String: Any] = [
+                        "hook_event_name": eventName, "kind": "sampling",
+                        "session_id": "parent-session", "thread_id": "child-thread",
+                        "request_id": "child-request", "attempt_number": 1,
+                        "status": status, "error": "provider timeout", identityKey: "agent-1"
+                    ]
+                    let hook = HookRequest(headers: ["x-pet-agent": "codex"],
+                                           body: try JSONSerialization.data(withJSONObject: payload),
+                                           receivedAt: Date())
+                    XCTAssertTrue(decoder.decode(hook).isEmpty,
+                                  "\(eventName) with \(identityKey) must not create a child error event")
+                }
+            }
+        }
     }
 
     func testSubagentStartAndCompactionHooksDecode() throws {
@@ -194,7 +251,7 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertEqual(decoder.decode(postCompact).first?.kind, .compactEnd(trigger: "auto"))
     }
 
-    func testSubagentStopAlertsOnlyWhenTheFinalMessageExplicitlyReportsFailure() throws {
+    func testSubagentStopPreservesLifecycleWithoutReportingFailure() throws {
         let decoder = CodexHookDecoder()
         let failed = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-2","agent_type":"worker","last_assistant_message":"Error: unable to complete the requested change","cwd":"/tmp/project"}"#)
         let event = try XCTUnwrap(decoder.decode(failed).first)
@@ -202,18 +259,76 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertEqual(event.cwd, "/tmp/project")
         XCTAssertEqual(event.dedupeKey, "codex-subagent-stop:13:parent-thread:6:turn-9:7:agent-2")
         guard case .subagentStop(let agentID, let agentType, let message) = event.kind else {
-            return XCTFail("Expected a subagent failure reminder")
+            return XCTFail("Expected a subagent lifecycle event")
         }
         XCTAssertEqual(agentID, "agent-2")
         XCTAssertEqual(agentType, "worker")
-        XCTAssertTrue(message?.contains("worker") == true)
+        XCTAssertNil(message)
 
         let completed = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-3","agent_type":"worker","last_assistant_message":"Finished the requested change."}"#)
         XCTAssertEqual(decoder.decode(completed).first?.kind,
                        .subagentStop(agentID: "agent-3", agentType: "worker", failure: nil))
 
         let structuredFailure = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-9","agent_id":"agent-4","agent_type":"worker","status":"failed"}"#)
-        XCTAssertEqual(decoder.decode(structuredFailure).count, 1)
+        XCTAssertEqual(decoder.decode(structuredFailure).first?.kind,
+                       .subagentStop(agentID: "agent-4", agentType: "worker", failure: nil))
+
+        let chineseFailure = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-10","agent_id":"agent-5","agent_type":"worker","last_assistant_message":"构建失败：编译器返回退出码 1"}"#)
+        guard case .subagentStop(_, _, let chineseMessage) = try XCTUnwrap(decoder.decode(chineseFailure).first?.kind) else {
+            return XCTFail("Expected a subagent lifecycle event")
+        }
+        XCTAssertNil(chineseMessage)
+
+        let exitCodeFailure = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-thread","turn_id":"turn-11","agent_id":"agent-6","agent_type":"worker","last_assistant_message":"The command exited with code 2."}"#)
+        guard case .subagentStop(_, _, let exitMessage) = try XCTUnwrap(decoder.decode(exitCodeFailure).first?.kind) else {
+            return XCTFail("Expected a subagent lifecycle event")
+        }
+        XCTAssertNil(exitMessage)
+    }
+
+    func testSubagentFailureHooksDoNotCreateAlertsOrHistoryWhileMainFailuresDo() async throws {
+        let decoder = CodexHookDecoder()
+        let store = StateStore()
+        let childRequest = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"child-thread","request_id":"child-request","attempt_number":1,"status":"failed","error":"provider timeout","agent_id":"agent-1","agent_type":"worker","cwd":"/tmp/project"}"#)
+        let childStop = try request(body: #"{"hook_event_name":"SubagentStop","session_id":"parent-session","turn_id":"child-turn","agent_id":"agent-1","agent_type":"worker","status":"failed","last_assistant_message":"Error: 构建失败，exited with code 2","cwd":"/tmp/project"}"#)
+        for hook in [childRequest, childStop] {
+            for event in decoder.decode(hook) { await store.ingest(event) }
+        }
+
+        let afterChildFailure = await store.current
+        XCTAssertTrue(afterChildFailure.errorRecords.isEmpty)
+        XCTAssertFalse(afterChildFailure.sessions.contains(where: \.hasPendingError))
+
+        let mainRequest = try request(body: #"{"hook_event_name":"PostModelRequest","kind":"sampling","session_id":"parent-session","thread_id":"parent-session","request_id":"main-request","attempt_number":1,"status":"failed","error":"main provider timeout","cwd":"/tmp/project"}"#)
+        for event in decoder.decode(mainRequest) { await store.ingest(event) }
+        let beforeTurnEnd = await store.current
+        XCTAssertTrue(beforeTurnEnd.errorRecords.isEmpty)
+        XCTAssertFalse(beforeTurnEnd.sessions.first?.hasPendingError ?? true)
+
+        let mainStop = try request(body: #"{"hook_event_name":"Stop","session_id":"parent-session","thread_id":"parent-session","turn_id":"main-turn","cwd":"/tmp/project"}"#)
+        for event in decoder.decode(mainStop) { await store.ingest(event) }
+        let afterMainStop = await store.current
+        XCTAssertEqual(afterMainStop.errorRecords.count, 1)
+        XCTAssertEqual(afterMainStop.errorRecords.first?.source, .mainAgent)
+        XCTAssertTrue(afterMainStop.errorRecords.first?.message.contains("main provider timeout") == true)
+        XCTAssertTrue(afterMainStop.primary?.hasPendingError == true)
+    }
+
+    func testSubagentStopDoesNotTreatSuccessfulReportsAsFailures() throws {
+        let decoder = CodexHookDecoder()
+        for message in ["The command exited with code 0. All tests passed.",
+                        "已修复 timeout 错误，测试全部通过。", "未发现异常，退出码 0。"] {
+            let payload: [String: Any] = [
+                "hook_event_name": "SubagentStop", "session_id": "parent-thread", "turn_id": "turn-12",
+                "agent_id": "agent-7", "agent_type": "worker", "last_assistant_message": message
+            ]
+            let hook = HookRequest(headers: ["x-pet-agent": "codex"],
+                                   body: try JSONSerialization.data(withJSONObject: payload), receivedAt: Date())
+            guard case .subagentStop(_, _, let failure) = try XCTUnwrap(decoder.decode(hook).first?.kind) else {
+                return XCTFail("Expected a completed subagent event")
+            }
+            XCTAssertNil(failure, message)
+        }
     }
 
     func testDecoderAcceptsHeaderlessCodexPayloadAndRejectsOtherAgentHeaders() throws {

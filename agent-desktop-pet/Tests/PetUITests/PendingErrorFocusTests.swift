@@ -43,38 +43,36 @@ final class PendingErrorFocusTests: XCTestCase {
         XCTAssertEqual(focused.pendingErrorMessage, "provider connection failed")
     }
 
-    func testBubbleClickTargetsTheDisplayedPendingErrorIdentity() throws {
+    func testFocusUsesTheFirstDisplayedMainAgentErrorAndSkipsSubagentErrors() throws {
         let now = Date(timeIntervalSince1970: 1_000)
-        var failed = SessionInfo(id: "codex:request-1", cwd: "/projects/api", now: now)
-        failed.state = .error
-        failed.hasPendingError = true
-        failed.pendingErrorID = UUID()
-        failed.pendingErrorMessage = "provider returned an error"
+        var earlier = SessionInfo(id: "earlier", cwd: "/projects/earlier", now: now)
+        earlier.hasPendingError = true
+        earlier.pendingErrorID = UUID()
+        earlier.pendingErrorMessage = "earlier failure"
 
-        let snapshot = PetSnapshot(state: .error, stateSince: now, primary: failed,
-                                   sessions: [failed], toolPulse: 0, notice: nil)
-        let clickedError = try XCTUnwrap(AppController.errorToAcknowledge(for: .bubble, in: snapshot))
+        var subagent = SessionInfo(id: "subagent", cwd: "/projects/subagent", now: now)
+        subagent.hasPendingError = true
+        subagent.pendingErrorSource = .subagent
+        subagent.pendingErrorID = UUID()
+        subagent.pendingErrorMessage = "child failure"
 
-        XCTAssertEqual(clickedError.id, failed.id)
-        XCTAssertEqual(clickedError.pendingErrorID, failed.pendingErrorID)
-        XCTAssertEqual(AppController.bubbleAcknowledgement(in: snapshot, displayedCompletionID: nil), .error(failed))
-    }
+        var latest = SessionInfo(id: "latest", cwd: "/projects/latest", now: now)
+        latest.hasPendingError = true
+        latest.pendingErrorID = UUID()
+        latest.pendingErrorMessage = "latest failure"
 
-    func testCompletionBubbleClickDoesNotAcknowledgeABackgroundError() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        let completionID = CompletionPresentation.Notice.ID(sessionID: "codex:completed", completedAt: now)
-        var failed = SessionInfo(id: "codex:failed", cwd: "/projects/failed", now: now)
-        failed.state = .error
-        failed.hasPendingError = true
-        failed.pendingErrorID = UUID()
-        let snapshot = PetSnapshot(state: .error, stateSince: now, primary: failed,
-                                   sessions: [failed], toolPulse: 0, notice: nil)
+        let snapshot = PetSnapshot(state: .thinking, stateSince: now, primary: subagent,
+                                   sessions: [earlier, subagent, latest], toolPulse: 0, notice: nil)
+        let focused = try XCTUnwrap(AppController.focusedPendingError(in: snapshot))
 
-        let action = AppController.bubbleAcknowledgement(in: snapshot, displayedCompletionID: completionID)
+        XCTAssertEqual(focused.id, latest.id,
+                       "The acknowledgement target follows the last displayed main-agent error")
+        XCTAssertEqual(focused.pendingErrorID, latest.pendingErrorID)
 
-        XCTAssertEqual(action, .completion(completionID))
-        XCTAssertEqual(snapshot.sessions.first?.pendingErrorID, failed.pendingErrorID)
-        XCTAssertTrue(snapshot.sessions[0].hasPendingError)
+        let primarySnapshot = PetSnapshot(state: .error, stateSince: now, primary: earlier,
+                                           sessions: [earlier, latest], toolPulse: 0, notice: nil)
+        XCTAssertEqual(AppController.focusedPendingError(in: primarySnapshot)?.id, earlier.id,
+                       "An eligible primary error remains the first displayed reminder")
     }
 
     func testExplicitDetailCloseCapturesSessionAndDisplayedErrorID() throws {

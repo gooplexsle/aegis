@@ -268,17 +268,15 @@ public final class EventReceiver: @unchecked Sendable {
         connection.start(queue: queue)
         // 2s 内收不完就断。
         queue.asyncAfter(deadline: .now() + 2) { [weak connection] in connection?.cancel() }
-        read(connection, buffer: Data())
+        read(connection, parser: RequestParser())
     }
 
-    private func read(_ connection: NWConnection, buffer: Data) {
+    private func read(_ connection: NWConnection, parser: RequestParser) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 << 10) { [weak self] chunk, _, complete, error in
             guard let self, self.connections[ObjectIdentifier(connection)] != nil else { return }
-            var buffer = buffer
-            if let chunk { buffer.append(chunk) }
-            switch Self.parse(buffer) {
+            switch parser.append(chunk ?? Data()) {
             case .incomplete where error == nil && !complete:
-                self.read(connection, buffer: buffer)
+                self.read(connection, parser: parser)
             case .incomplete, .bad:
                 self.reject(connection, status: "400 Bad Request")
             case .tooLarge:
@@ -316,27 +314,101 @@ public final class EventReceiver: @unchecked Sendable {
     }
 
     static func parse(_ buffer: Data) -> Parsed {
-        let separator = Data("\r\n\r\n".utf8)
-        guard let range = buffer.range(of: separator) else {
-            return buffer.count > maxHeader ? .tooLarge : .incomplete
+        RequestParser(buffer: buffer).result()
+    }
+
+    /// Stateful per-connection parser. Network callbacks run on the receiver's
+    /// serial queue, so the accumulated buffer and header state have one owner.
+    /// Header delimiter search resumes at the only bytes that could overlap the
+    /// next delimiter; once parsed, body chunks never rescan or rebuild headers.
+    final class RequestParser: @unchecked Sendable {
+        private static let separator = Data("\r\n\r\n".utf8)
+
+        private var buffer: Data
+        private var nextHeaderSearchOffset = 0
+        private var headers: [String: String]?
+        private var bodyOffset: Int?
+        private var contentLength: Int?
+
+        init(buffer: Data = Data()) {
+            self.buffer = buffer
         }
-        guard range.lowerBound <= maxHeader,
-              let head = String(data: buffer[buffer.startIndex..<range.lowerBound], encoding: .utf8) else { return .bad }
-        let lines = head.components(separatedBy: "\r\n")
-        let requestLine = lines.first?.split(separator: " ") ?? []
-        guard requestLine.count == 3, requestLine[0] == "POST", requestLine[1] == "/event" else { return .bad }
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            headers[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+
+        func append(_ chunk: Data) -> Parsed {
+            if !chunk.isEmpty { buffer.append(chunk) }
+            return result()
         }
-        if headers["transfer-encoding"] != nil { return .bad }
-        guard let length = headers["content-length"].flatMap(Int.init), length >= 0 else { return .bad }
-        guard length <= maxBody else { return .tooLarge }
-        let bodyStart = range.upperBound
-        guard buffer.count - (bodyStart - buffer.startIndex) >= length else { return .incomplete }
-        return .done(headers, Data(buffer[bodyStart..<(bodyStart + length)]))
+
+        func result() -> Parsed {
+            if headers == nil {
+                let searchStart = buffer.index(buffer.startIndex, offsetBy: nextHeaderSearchOffset)
+                guard let range = buffer.range(of: Self.separator, in: searchStart..<buffer.endIndex) else {
+                    let possibleSeparatorBytes = Self.incompleteSeparatorSuffixLength(in: buffer)
+                    guard buffer.count - possibleSeparatorBytes <= EventReceiver.maxHeader else {
+                        return .tooLarge
+                    }
+                    nextHeaderSearchOffset = max(0, buffer.count - (Self.separator.count - 1))
+                    return .incomplete
+                }
+
+                switch Self.parseHeader(buffer, separatorRange: range) {
+                case .bad:
+                    return .bad
+                case .tooLarge:
+                    return .tooLarge
+                case .parsed(let parsedHeaders, let parsedBodyOffset, let parsedContentLength):
+                    headers = parsedHeaders
+                    bodyOffset = parsedBodyOffset
+                    contentLength = parsedContentLength
+                }
+            }
+
+            guard let headers, let bodyOffset, let contentLength else { return .bad }
+            guard buffer.count - bodyOffset >= contentLength else { return .incomplete }
+            let start = buffer.index(buffer.startIndex, offsetBy: bodyOffset)
+            let end = buffer.index(start, offsetBy: contentLength)
+            return .done(headers, Data(buffer[start..<end]))
+        }
+
+        private enum HeaderResult {
+            case bad, tooLarge
+            case parsed(headers: [String: String], bodyOffset: Int, contentLength: Int)
+        }
+
+        private static func parseHeader(_ buffer: Data,
+                                        separatorRange: Range<Data.Index>) -> HeaderResult {
+            guard separatorRange.lowerBound - buffer.startIndex <= EventReceiver.maxHeader else { return .bad }
+            guard let head = String(data: buffer[buffer.startIndex..<separatorRange.lowerBound],
+                                    encoding: .utf8) else { return .bad }
+            let lines = head.components(separatedBy: "\r\n")
+            let requestLine = lines.first?.split(separator: " ") ?? []
+            guard requestLine.count == 3, requestLine[0] == "POST", requestLine[1] == "/event" else {
+                return .bad
+            }
+            var headers: [String: String] = [:]
+            for line in lines.dropFirst() {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                headers[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            if headers["transfer-encoding"] != nil { return .bad }
+            guard let length = headers["content-length"].flatMap(Int.init), length >= 0 else { return .bad }
+            guard length <= EventReceiver.maxBody else { return .tooLarge }
+            return .parsed(headers: headers,
+                           bodyOffset: separatorRange.upperBound - buffer.startIndex,
+                           contentLength: length)
+        }
+
+        private static func incompleteSeparatorSuffixLength(in buffer: Data) -> Int {
+            guard !buffer.isEmpty else { return 0 }
+            for length in stride(from: Self.separator.count - 1, through: 1, by: -1) {
+                guard buffer.count >= length else { continue }
+                if buffer.suffix(length) == Self.separator.prefix(length) {
+                    return length
+                }
+            }
+            return 0
+        }
     }
 
     static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {

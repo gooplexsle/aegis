@@ -1,6 +1,6 @@
 import AppKit
 
-/// Hosts the compact ChatGPT avatar and the error bubble on a transparent canvas.
+/// Hosts the compact ChatGPT avatar on a transparent canvas.
 @MainActor
 final class PetView: NSView {
     let renderer: PetRenderer
@@ -21,7 +21,7 @@ final class PetView: NSView {
             edgeAvatar.isHidden = !collapsed
             setAccessibilityRole(.button)
             setAccessibilityLabel("ChatGPT 图标")
-            setAccessibilityHelp("点击查看错误记录，可拖动调整位置。")
+            setAccessibilityHelp("点击查看消息记录，可拖动调整位置。")
             updateAvatarFrame()
             needsDisplay = true
             updateTrackingAreas()
@@ -29,6 +29,11 @@ final class PetView: NSView {
     }
 
     private let edgeAvatar = ChatGPTAvatar.makeLayer()
+    private var edgeAvatarHitPath: CGPath?
+    private var cachedEdgeAvatarFrame: CGRect?
+    private var cachedEdgeAvatarScale: CGFloat?
+    private var cachedRendererContentsScale: CGFloat?
+    private var lastAppearanceName: NSAppearance.Name?
     private var downPoint: CGPoint?
     private var downOrigin: CGPoint = .zero
     private var downHit: HitTarget?
@@ -46,12 +51,13 @@ final class PetView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("ChatGPT 图标")
-        setAccessibilityHelp("点击查看错误记录，可拖动调整位置。")
+        setAccessibilityHelp("点击查看消息记录，可拖动调整位置。")
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.masksToBounds = false
         layer?.addSublayer(renderer.rootLayer)
         layer?.addSublayer(edgeAvatar)
         edgeAvatar.isHidden = true
+        synchronizeEffectiveAppearance()
         updateAvatarFrame()
         collapsedEdge = nil
     }
@@ -66,6 +72,11 @@ final class PetView: NSView {
         super.viewDidChangeBackingProperties()
         applyScale()
         updateAvatarFrame()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        synchronizeEffectiveAppearance()
     }
 
     override func layout() {
@@ -98,7 +109,11 @@ final class PetView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         renderer.rootLayer.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
-        renderer.setContentsScale((window?.backingScaleFactor ?? 2) * scale)
+        let contentsScale = (window?.backingScaleFactor ?? 2) * scale
+        if cachedRendererContentsScale != contentsScale {
+            cachedRendererContentsScale = contentsScale
+            renderer.setContentsScale(contentsScale)
+        }
         CATransaction.commit()
     }
 
@@ -111,17 +126,33 @@ final class PetView: NSView {
     private func updateAvatarFrame() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        edgeAvatar.frame = edgeAvatarFrame
-        let contentsScale = window?.backingScaleFactor ?? 2
-        func updateScale(of layer: CALayer) {
-            layer.contentsScale = contentsScale
-            layer.sublayers?.forEach(updateScale(of:))
+        let frame = edgeAvatarFrame
+        if cachedEdgeAvatarFrame != frame {
+            cachedEdgeAvatarFrame = frame
+            edgeAvatar.frame = frame
+            edgeAvatarHitPath = ChatGPTAvatar.hitPath(in: frame)
         }
-        updateScale(of: edgeAvatar)
+        let contentsScale = window?.backingScaleFactor ?? 2
+        if cachedEdgeAvatarScale != contentsScale {
+            cachedEdgeAvatarScale = contentsScale
+            func updateScale(of layer: CALayer) {
+                layer.contentsScale = contentsScale
+                layer.sublayers?.forEach(updateScale(of:))
+            }
+            updateScale(of: edgeAvatar)
+        }
         CATransaction.commit()
     }
 
-    /// Screen coordinates to the renderer's 260×260 logical canvas.
+    private func synchronizeEffectiveAppearance() {
+        let effective = effectiveAppearance
+        let name = effective.bestMatch(from: [.aqua, .darkAqua]) ?? effective.name
+        guard name != lastAppearanceName else { return }
+        lastAppearanceName = name
+        renderer.setAppearance(effective)
+    }
+
+    /// Screen coordinates to the renderer's logical canvas (260×260 pt before reminders extend it).
     func canvasPoint(fromScreen point: CGPoint) -> CGPoint? {
         guard let window else { return nil }
         let windowPoint = window.convertPoint(fromScreen: point)
@@ -132,14 +163,15 @@ final class PetView: NSView {
     func interactionTarget(at point: CGPoint) -> HitTarget? {
         if collapsedEdge != nil {
             let localPoint = CGPoint(x: point.x * scale, y: point.y * scale)
-            guard ChatGPTAvatar.hitPath(in: edgeAvatarFrame)
-                .contains(localPoint, using: .winding, transform: .identity) else { return nil }
+            guard edgeAvatarHitPath?.contains(localPoint, using: .winding, transform: .identity) == true else {
+                return nil
+            }
             return .pet
         }
         return renderer.hitTest(point)
     }
 
-    /// Transparent panel stays click-through outside the avatar and error bubble.
+    /// Transparent panel stays click-through outside the avatar.
     func updateMousePassThrough(mouse: CGPoint?) {
         guard let window, downPoint == nil else { return }
         let shouldIgnore = mouse.flatMap { interactionTarget(at: $0) } == nil

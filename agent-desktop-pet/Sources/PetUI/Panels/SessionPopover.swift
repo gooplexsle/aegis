@@ -97,8 +97,8 @@ final class SessionPopoverController {
 
     private func placement(for view: NSView, window: NSWindow,
                            sessionCount: Int) -> SessionPopoverPlacement? {
-        let localAnchor = CGPoint(x: BubbleLayer.anchor.x * anchorScale,
-                                  y: BubbleLayer.anchor.y * anchorScale)
+        let localAnchor = CGPoint(x: Canvas.avatarFrame.midX * anchorScale,
+                                  y: (Canvas.avatarFrame.maxY + 58) * anchorScale)
         let screenAnchor = window.convertPoint(toScreen: view.convert(localAnchor, to: nil))
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(screenAnchor) }) ?? NSScreen.main else {
             return nil

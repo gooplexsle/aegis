@@ -86,6 +86,23 @@ final class PetViewTests: XCTestCase {
         XCTAssertNil(view.interactionTarget(at: CGPoint(x: 23, y: 11)))
     }
 
+    func testCollapsedAvatarHitPathTracksChangedBoundsAndKeepsTransparentCorners() {
+        let view = PetView(renderer: SimplePetRenderer(skin: .coder))
+        view.collapsedEdge = .left
+        XCTAssertEqual(view.interactionTarget(at: CGPoint(x: 130, y: 130)), .pet)
+
+        view.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        view.layout()
+        XCTAssertEqual(view.interactionTarget(at: CGPoint(x: 22, y: 22)), .pet)
+        XCTAssertNil(view.interactionTarget(at: CGPoint(x: 130, y: 130)))
+        XCTAssertNil(view.interactionTarget(at: CGPoint(x: 0, y: 0)))
+
+        view.frame = CGRect(x: 0, y: 0, width: 260, height: 260)
+        view.layout()
+        XCTAssertEqual(view.interactionTarget(at: CGPoint(x: 130, y: 130)), .pet)
+        XCTAssertNil(view.interactionTarget(at: CGPoint(x: 22, y: 22)))
+    }
+
     private func firstFilledPoint(in path: CGPath) -> CGPoint? {
         let bounds = path.boundingBoxOfPath
         for y in stride(from: bounds.minY, through: bounds.maxY, by: 0.5) {

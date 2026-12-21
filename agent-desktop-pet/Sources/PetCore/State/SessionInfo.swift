@@ -7,6 +7,8 @@ public struct StateRules: Sendable, Equatable {
     public var doneHold: TimeInterval = 2.5
     public var streamFinalHold: TimeInterval = 0.4
     public var offlineRemoveAfter: TimeInterval = 5
+    /// 回收长期空闲的会话状态；待确认错误和等待用户操作的会话不回收。
+    public var idleRemoveAfter: TimeInterval = 30 * 60
     /// 降级切换需要候选状态稳定这么久（防抖）。
     public var settle: TimeInterval = 0.3
 

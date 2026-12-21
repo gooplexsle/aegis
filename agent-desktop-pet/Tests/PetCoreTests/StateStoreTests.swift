@@ -155,6 +155,69 @@ final class StateStoreTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
     }
 
+    func testLongIdleSessionIsReclaimedAndNextEventStartsFreshMachine() async throws {
+        var rules = StateRules()
+        rules.idleRemoveAfter = 10
+        let clock = FakeClock()
+        let store = StateStore(rules: rules, now: { clock.now })
+        await store.ingest(PetEvent(sessionID: "s1", kind: .sessionStart, cwd: "/tmp/old"))
+        let originalSnapshot = await store.current
+        let original = try XCTUnwrap(originalSnapshot.sessions.first)
+
+        clock.advance(11)
+        await store.tick()
+        let expiredSnapshot = await store.current
+        XCTAssertTrue(expiredSnapshot.sessions.isEmpty)
+
+        await store.ingest(PetEvent(sessionID: "s1", kind: .sessionStart, cwd: "/tmp/new"))
+        let restartedSnapshot = await store.current
+        let restarted = try XCTUnwrap(restartedSnapshot.sessions.first)
+        XCTAssertGreaterThan(restarted.startedAt, original.startedAt)
+        XCTAssertEqual(restarted.cwd, "/tmp/new")
+        XCTAssertEqual(restarted.recent.count, 1)
+    }
+
+    func testCachedPrimaryUpdatesWhenSessionDisplayChangesWithoutPriorityChange() async throws {
+        await observeError("first failure")
+        await store.ingest(PetEvent(sessionID: "s1", kind: .errorObserved(message: "updated failure", tool: nil),
+                                    cwd: "/tmp/updated-project", dedupeKey: "second-error"))
+
+        let snapshot = await store.current
+        XCTAssertEqual(snapshot.sessions.first?.project, "updated-project")
+        XCTAssertEqual(snapshot.primary?.project, "updated-project")
+        XCTAssertEqual(snapshot.primary?.waitingText, "updated failure")
+    }
+
+    func testCachedPrimaryPreservesSessionOrderWhenStateTimesTie() async {
+        await send(.sessionStart, session: "first")
+        clock.advance(1)
+        await send(.sessionStart, session: "second")
+        clock.advance(1)
+        await send(.promptSubmit, session: "second")
+        // Both sessions become thinking at the same timestamp. The already
+        // ordered session list must break the tie just as max(by:) did.
+        await send(.promptSubmit, session: "first")
+
+        let snapshot = await store.current
+        XCTAssertEqual(snapshot.primary?.id, "first")
+        XCTAssertEqual(snapshot.sessions.map(\.id), ["first", "second"])
+    }
+
+    func testIdleRetentionNeverReclaimsAnUnacknowledgedError() async throws {
+        var rules = StateRules()
+        rules.idleRemoveAfter = 1
+        let clock = FakeClock()
+        let store = StateStore(rules: rules, now: { clock.now })
+        await store.ingest(PetEvent(sessionID: "s1", kind: .errorObserved(message: "保留失败提醒", tool: nil)))
+
+        clock.advance(60)
+        await store.tick()
+        let retained = await store.current
+        XCTAssertEqual(retained.sessions.count, 1)
+        XCTAssertEqual(retained.primary?.pendingErrorMessage, "保留失败提醒")
+        XCTAssertTrue(try XCTUnwrap(retained.primary?.hasPendingError))
+    }
+
     func testUnacknowledgedErrorSurvivesAnotherSessionWorkingAndTimeouts() async {
         await observeError("构建失败", session: "error")
         let original = await store.current.primary
