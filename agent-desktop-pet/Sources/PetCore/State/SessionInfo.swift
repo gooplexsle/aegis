@@ -18,6 +18,8 @@ public struct StateRules: Sendable, Equatable {
 public struct SessionInfo: Sendable, Equatable, Identifiable {
     public var id: String
     public var cwd: String?
+    /// Codex thread title, when available from the local session index.
+    public var title: String? = nil
     public var state: PetState = .idle
     public var stateSince: Date
     public var startedAt: Date

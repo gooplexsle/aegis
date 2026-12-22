@@ -86,17 +86,21 @@ public struct PetEvent: Sendable {
     public var seq: UInt64
     public var kind: PetEventKind
     public var cwd: String?
+    /// Codex thread title, resolved from its session index at completion time.
+    public var title: String?
     public var terminal: TerminalIdentity?
     /// 幂等键；相同键只生效一次。
     public var dedupeKey: String?
     public var receivedAt: Date
 
     public init(sessionID: String, seq: UInt64 = 0, kind: PetEventKind, cwd: String? = nil,
-                terminal: TerminalIdentity? = nil, dedupeKey: String? = nil, receivedAt: Date = Date()) {
+                terminal: TerminalIdentity? = nil, dedupeKey: String? = nil, receivedAt: Date = Date(),
+                title: String? = nil) {
         self.sessionID = sessionID
         self.seq = seq
         self.kind = kind
         self.cwd = cwd
+        self.title = title
         self.terminal = terminal
         self.dedupeKey = dedupeKey
         self.receivedAt = receivedAt

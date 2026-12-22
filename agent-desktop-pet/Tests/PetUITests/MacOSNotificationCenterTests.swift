@@ -56,6 +56,31 @@ final class MacOSNotificationCenterTests: XCTestCase {
                                   ghosttySurfaceID: "surface-2"))
     }
 
+    func testCompletionRequestUsesSingleLineSessionTitleAndKeepsProjectInBody() {
+        let completedAt = Date(timeIntervalSince1970: 1_234.5)
+        var session = SessionInfo(id: "codex:thread-title", cwd: "/Projects/Finished", now: completedAt)
+        session.title = "  Ship   the release\nwith notes  "
+
+        let request = MacOSNotificationCenter.completionRequest(for: session, completedAt: completedAt)
+
+        XCTAssertEqual(request.content.title, "Ship the release with notes")
+        XCTAssertEqual(request.content.body, "项目 Finished 已完成")
+    }
+
+    func testCompletionRequestFallsBackForBlankTitleAndBoundsLongTitle() {
+        let completedAt = Date(timeIntervalSince1970: 1_234.5)
+        var session = SessionInfo(id: "codex:thread-blank", cwd: "/Projects/Finished", now: completedAt)
+        session.title = " \n \t "
+        XCTAssertEqual(MacOSNotificationCenter.completionRequest(for: session, completedAt: completedAt)
+            .content.title, "Codex 任务已完成")
+
+        session.title = String(repeating: "x", count: 150)
+        let title = MacOSNotificationCenter.completionRequest(for: session, completedAt: completedAt).content.title
+        XCTAssertEqual(title.count, 100)
+        XCTAssertTrue(title.hasPrefix("x"))
+        XCTAssertTrue(title.hasSuffix("…"))
+    }
+
     func testTestRequestsAreClearlyLabeledAndKeepTheMessageHistoryAction() throws {
         let date = Date(timeIntervalSince1970: 2_000)
         let errorID = UUID()

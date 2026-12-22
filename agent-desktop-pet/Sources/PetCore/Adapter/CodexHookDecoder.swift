@@ -2,11 +2,17 @@ import Foundation
 
 /// Converts supported Codex hook payloads into state-store events.
 public struct CodexHookDecoder: Sendable {
-    public init() {}
+    private let sessionTitleIndex: SessionTitleIndex
+
+    public init(sessionIndexURL: URL? = nil) {
+        sessionTitleIndex = SessionTitleIndex(url: sessionIndexURL ?? PetPaths.standard.codexSessionIndex)
+    }
 
     /// Compatibility entrypoint for the local endpoint.
     public func decode(_ request: HookRequest) -> [PetEvent] {
-        PetEventDecoder().decode(request)
+        guard request.headers["x-pet-agent"].map({ $0 == "codex" }) ?? true,
+              let payload = EventPayloadDecoding.payload(in: request) else { return [] }
+        return decodePayload(payload, request: request)
     }
 
     func decodePayload(_ payload: [String: Any], request: HookRequest) -> [PetEvent] {
@@ -24,11 +30,17 @@ public struct CodexHookDecoder: Sendable {
             return []
         }
         guard let kind = eventKind(eventName, payload: payload) else { return [] }
+        let title: String?
+        if case .stop = kind {
+            title = sessionTitleIndex.title(for: sessionID)
+        } else {
+            title = nil
+        }
         return [PetEvent(sessionID: "codex:\(sessionID)", seq: EventPayloadDecoding.sequence(request.headers),
                          kind: kind, cwd: EventPayloadDecoding.string(payload["cwd"]),
                          terminal: EventPayloadDecoding.terminalIdentity(request.headers),
                          dedupeKey: CodexHookDecoding.dedupeKey(payload, eventName: eventName),
-                         receivedAt: request.receivedAt)]
+                         receivedAt: request.receivedAt, title: title)]
     }
 
     private func modelRequestStart(payload: [String: Any], request: HookRequest) -> PetEvent? {

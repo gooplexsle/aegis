@@ -26,6 +26,7 @@ public struct PetPaths: Sendable {
     public var curlConfig: URL { bin.appendingPathComponent("curl.cfg") }
     public var backups: URL { root.appendingPathComponent("backups", isDirectory: true) }
     public var codexHooks: URL { codexHome.appendingPathComponent("hooks.json") }
+    public var codexSessionIndex: URL { codexHome.appendingPathComponent("session_index.jsonl") }
 
     /// 建目录（0700）。
     public func ensureDirectories() throws {

@@ -138,7 +138,7 @@ final class MacOSNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
 
     static func completionRequest(for session: SessionInfo, completedAt: Date) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "Codex 任务已完成"
+        content.title = completionTitle(for: session)
         content.body = "项目 \(session.project) 已完成"
         var userInfo = notificationUserInfo(kind: "completion", session: session)
         userInfo["completedAt"] = completedAt.timeIntervalSince1970
@@ -148,6 +148,21 @@ final class MacOSNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
             content: content,
             trigger: nil
         )
+    }
+
+    private static func completionTitle(for session: SessionInfo) -> String {
+        guard let title = session.title.map(oneLineTitle), !title.isEmpty else {
+            return "Codex 任务已完成"
+        }
+        let boundedTitle = String(title.prefix(100))
+        let displayTitle = boundedTitle.count < title.count
+            ? String(boundedTitle.dropLast()) + "…"
+            : boundedTitle
+        return displayTitle
+    }
+
+    private static func oneLineTitle(_ title: String) -> String {
+        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     static func testErrorRequest(for session: SessionInfo, errorID: UUID) -> UNNotificationRequest {

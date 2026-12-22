@@ -32,7 +32,7 @@ public struct EmailMessage: Codable, Equatable, Sendable, Identifiable {
             createdAt = session.pendingErrorOccurredAt ?? session.lastEventAt
         case .completion(let session, let completedAt):
             id = Self.completionID(sessionID: session.id, at: completedAt)
-            subject = "[Aegis] 完成 · \(Self.subjectProject(session.project))"
+            subject = "[Aegis] 完成 · \(Self.completionSubjectTitle(session: session))"
             body = Self.completionBody(session: session, completedAt: completedAt)
             createdAt = completedAt
         }
@@ -94,14 +94,27 @@ public struct EmailMessage: Codable, Equatable, Sendable, Identifiable {
     }
 
     private static func completionBody(session: SessionInfo, completedAt: Date) -> String {
-        [
+        var lines = [
             "Aegis 任务完成通知",
             "项目：\(session.project)",
             "工作目录：\(session.cwd ?? "未记录")",
             "会话：\(session.id)",
             "完成时间：\(iso8601(completedAt))",
             "状态：已完成"
-        ].joined(separator: "\n")
+        ]
+        if let title = session.title.map(oneLineTitle), !title.isEmpty {
+            lines.insert("会话标题：\(title)", at: 1)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func completionSubjectTitle(session: SessionInfo) -> String {
+        let value = session.title.map(oneLineTitle).flatMap { $0.isEmpty ? nil : $0 } ?? session.project
+        return String(subjectProject(value).prefix(120))
+    }
+
+    private static func oneLineTitle(_ title: String) -> String {
+        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private static func subjectProject(_ project: String) -> String {

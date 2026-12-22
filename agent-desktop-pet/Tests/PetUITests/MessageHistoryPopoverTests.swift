@@ -68,18 +68,38 @@ final class MessageHistoryPopoverTests: XCTestCase {
         anchorWindow.orderOut(nil)
         defer { anchorWindow.orderOut(nil) }
 
-        let controller = MessageHistoryPopoverController(onDelete: { _, _ in })
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 412, height: 190),
+                            styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        let controller = MessageHistoryPopoverController(panel: panel, onDelete: { _, _ in })
+        let completion = CompletionHistoryRecord(sessionID: "codex:frame-test", project: "frame-test",
+                                                 completedAt: Date(timeIntervalSince1970: 1_765_800_000))
+        controller.update(errors: [], completions: [completion])
         var visibilityChanges: [Bool] = []
         controller.onVisibilityChange = { visibilityChanges.append($0) }
         controller.show(anchor: anchor, anchorRect: anchor.bounds)
         controller.show(anchor: anchor, anchorRect: anchor.bounds)
 
         XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(panel.contentView?.frame.origin, .zero)
+        XCTAssertEqual(panel.contentView?.bounds.origin, .zero)
+        XCTAssertEqual(panel.contentView?.frame.size, panel.contentLayoutRect.size)
         XCTAssertEqual(visibilityChanges, [true])
 
         controller.close()
         XCTAssertFalse(controller.isVisible)
         XCTAssertEqual(visibilityChanges, [true, false])
+
+        controller.show(anchor: anchor, anchorRect: anchor.bounds)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(panel.contentView?.frame.origin, .zero)
+        XCTAssertEqual(panel.contentView?.bounds.origin, .zero)
+        XCTAssertEqual(panel.contentView?.frame.size, panel.contentLayoutRect.size)
+        XCTAssertEqual(visibilityChanges, [true, false, true])
+
+        controller.close()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(visibilityChanges, [true, false, true, false])
     }
 
     func testMixedMessagesUseEventTimeAndDeleteOnlyTheSelectedKind() {
@@ -111,5 +131,30 @@ final class MessageHistoryPopoverTests: XCTestCase {
         XCTAssertEqual(deletedErrors, [error.id])
         XCTAssertEqual(deletedCompletions, [latest.id])
         XCTAssertEqual(panel.records.map(\.id), [.completion(incoming.id)])
+    }
+
+    func testCompletionHistoryPrefersSessionTitleAndKeepsProjectVisible() {
+        let completedAt = Date(timeIntervalSince1970: 1_765_800_000)
+        let completion = CompletionHistoryRecord(sessionID: "codex:thread-title", project: "payment-service",
+                                                 completedAt: completedAt, title: "  Ship billing  v2\nfor Q4  ")
+
+        let record = MessageHistoryRecord(completion: completion)
+
+        XCTAssertEqual(record.displayTitle, "Ship billing v2 for Q4")
+        XCTAssertEqual(record.projectSubtitle, "payment-service")
+    }
+
+    func testCompletionHistoryFallsBackToProjectForMissingOrBlankTitle() {
+        let completedAt = Date(timeIntervalSince1970: 1_765_800_000)
+        let missingTitle = CompletionHistoryRecord(sessionID: "codex:thread-missing", project: "website",
+                                                   completedAt: completedAt)
+        let blankTitle = CompletionHistoryRecord(sessionID: "codex:thread-blank", project: "website",
+                                                 completedAt: completedAt, title: " \n \t ")
+
+        for completion in [missingTitle, blankTitle] {
+            let record = MessageHistoryRecord(completion: completion)
+            XCTAssertEqual(record.displayTitle, "website")
+            XCTAssertNil(record.projectSubtitle)
+        }
     }
 }

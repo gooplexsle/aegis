@@ -122,7 +122,8 @@ public actor StateStore {
         if let completedAt = displayedInfo.lastCompletedTurnAt, completedAt != previousInfo?.lastCompletedTurnAt {
             let record = CompletionHistoryRecord(sessionID: event.sessionID,
                                                  project: displayedInfo.project,
-                                                 completedAt: completedAt)
+                                                 completedAt: completedAt,
+                                                 title: displayedInfo.title)
             completionHistory.prepend(record)
             messageContinuation.yield(.completion(displayedInfo, completedAt))
         }

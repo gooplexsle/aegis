@@ -21,15 +21,39 @@ final class EmailMessageTests: XCTestCase {
     }
 
     func testCompletionMessageUsesStableSessionAndExactDate() throws {
-        let session = SessionInfo(id: "codex:完成", cwd: "/项目/网站", now: date)
+        var session = SessionInfo(id: "codex:完成", cwd: "/项目/网站", now: date)
+        session.title = "发布网站 v2"
         let first = EmailMessage(event: .completion(session, date))
         let second = EmailMessage(event: .completion(session, date))
 
         XCTAssertEqual(first, second)
         XCTAssertTrue(first.subject.contains("完成"))
+        XCTAssertTrue(first.subject.contains("发布网站 v2"))
+        XCTAssertTrue(first.body.contains("会话标题：发布网站 v2"))
+        XCTAssertTrue(first.body.contains("项目：网站"))
         XCTAssertTrue(first.body.contains("状态：已完成"))
         XCTAssertTrue(first.body.contains("工作目录：/项目/网站"))
         XCTAssertTrue(first.id.hasPrefix("completion-"))
+    }
+
+    func testCompletionMessageFallsBackToProjectAndBoundsSubjectTitle() {
+        let session = SessionInfo(id: "codex:完成-fallback", cwd: "/项目/网站", now: date)
+        let fallback = EmailMessage(event: .completion(session, date))
+        XCTAssertEqual(fallback.subject, "[Aegis] 完成 · 网站")
+        XCTAssertFalse(fallback.body.contains("会话标题："))
+
+        var blankTitleSession = session
+        blankTitleSession.title = " \n \t "
+        let blankTitleMessage = EmailMessage(event: .completion(blankTitleSession, date))
+        XCTAssertEqual(blankTitleMessage.subject, "[Aegis] 完成 · 网站")
+        XCTAssertFalse(blankTitleMessage.body.contains("会话标题："))
+
+        var titledSession = session
+        titledSession.title = "  " + String(repeating: "x", count: 180) + "\nextra  "
+        let titledMessage = EmailMessage(event: .completion(titledSession, date))
+        XCTAssertLessThanOrEqual(titledMessage.subject.count, "[Aegis] 完成 · ".count + 120)
+        XCTAssertFalse(titledMessage.subject.contains("\n"))
+        XCTAssertTrue(titledMessage.body.contains("会话标题：" + String(repeating: "x", count: 180) + " extra"))
     }
 
     func testMimeEncodesUnicodeSubjectBodyAndSafeHeaders() throws {

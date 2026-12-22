@@ -11,7 +11,7 @@ final class MessageHistoryPopoverController {
         static let headerHeight: CGFloat = 66
         static let emptyHeight: CGFloat = 190
         static let errorRowHeight: CGFloat = 130
-        static let completionRowHeight: CGFloat = 72
+        static let completionRowHeight: CGFloat = 88
         static let rowSpacing: CGFloat = 8
         static let outerInset: CGFloat = 12
     }
@@ -20,6 +20,7 @@ final class MessageHistoryPopoverController {
     private let onDelete: (Set<UUID>, Set<UUID>) -> Void
     private var model: MessageHistoryPopoverModel?
     private var hostingView: NSHostingView<MessageHistoryPopoverView>?
+    private var contentContainer: NSView?
     private weak var anchorView: NSView?
     private var anchorRect = CGRect.zero
     /// Keep the source records intact while the panel is hidden. Do not build
@@ -116,6 +117,7 @@ final class MessageHistoryPopoverController {
         panel.orderOut(nil)
         panel.contentView = nil
         hostingView = nil
+        contentContainer = nil
         model = nil
         anchorView = nil
         anchorRect = .zero
@@ -136,15 +138,24 @@ final class MessageHistoryPopoverController {
         let host = NSHostingView(rootView: MessageHistoryPopoverView(model: model, onClose: { [weak self] in
             self?.close()
         }))
-        host.frame = CGRect(origin: .zero, size: model.size)
-        host.autoresizingMask = [.width, .height]
-        panel.contentView = host
+        let container = NSView(frame: CGRect(origin: .zero, size: model.size))
+        container.translatesAutoresizingMaskIntoConstraints = false
+        host.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            host.topAnchor.constraint(equalTo: container.topAnchor),
+            host.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        panel.contentView = container
         self.model = model
         hostingView = host
+        contentContainer = container
     }
 
     private func applyPlacement() {
-        guard let model, let hostingView,
+        guard let model, let hostingView, let contentContainer,
               let anchorView, let anchorWindow = anchorView.window,
               let anchorScreenRect = screenRect(for: anchorView, window: anchorWindow) else { return }
         guard let screen = anchorWindow.screen
@@ -157,11 +168,19 @@ final class MessageHistoryPopoverController {
                                         errorCount: errorRecords.count, completionCount: completionRecords.count)
 
         if model.size != frame.size { model.size = frame.size }
-        if hostingView.frame.size != frame.size {
-            hostingView.setFrameSize(frame.size)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
         }
-        guard panel.frame != frame else { return }
-        panel.setFrame(frame, display: true)
+        // Keep a fixed AppKit container at the panel's content origin. The
+        // hosting view is constrained to all four edges, avoiding frame and
+        // bounds drift when the panel is closed and presented again.
+        let contentFrame = CGRect(origin: .zero, size: frame.size)
+        contentContainer.frame = contentFrame
+        contentContainer.bounds = contentFrame
+        contentContainer.needsLayout = true
+        contentContainer.layoutSubtreeIfNeeded()
+        hostingView.needsLayout = true
+        hostingView.layoutSubtreeIfNeeded()
     }
 
     static func placementFrame(anchor: CGRect, visibleFrame: CGRect, backingScaleFactor: CGFloat,
@@ -277,6 +296,7 @@ struct MessageHistoryRecord: Identifiable, Equatable {
 
     let content: Content
     let project: String
+    let title: String?
     let occurredAt: Date
     let dateLabel: String
     let messagePreview: String?
@@ -291,6 +311,7 @@ struct MessageHistoryRecord: Identifiable, Equatable {
     init(error record: PetErrorRecord) {
         content = .error(record)
         project = record.project
+        title = nil
         occurredAt = record.occurredAt
         dateLabel = record.occurredAt.formatted(date: .numeric, time: .standard)
         messagePreview = record.messagePreview
@@ -299,10 +320,15 @@ struct MessageHistoryRecord: Identifiable, Equatable {
     init(completion record: CompletionHistoryRecord) {
         content = .completion(record)
         project = record.project
+        let normalizedTitle = record.title?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        title = normalizedTitle?.isEmpty == false ? normalizedTitle : nil
         occurredAt = record.completedAt
         dateLabel = record.completedAt.formatted(date: .numeric, time: .standard)
         messagePreview = nil
     }
+
+    var displayTitle: String { title ?? project }
+    var projectSubtitle: String? { title == nil ? nil : project }
 
     var errorRecord: PetErrorRecord? {
         guard case .error(let record) = content else { return nil }
@@ -490,13 +516,13 @@ private struct MessageHistoryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .center, spacing: 8) {
-                Text(item.project)
+                Text(item.displayTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ErrorHistoryPalette.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .layoutPriority(1)
-                    .help(item.project)
+                    .help(item.displayTitle)
 
                 Spacer(minLength: 4)
 
@@ -517,6 +543,15 @@ private struct MessageHistoryRow: View {
                 .onHover { isDeleteHovered = $0 }
                 .help("删除消息记录：\(item.project)")
                 .accessibilityLabel("删除消息记录：\(item.project)")
+            }
+
+            if let projectSubtitle = item.projectSubtitle {
+                Text("项目：\(projectSubtitle)")
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(ErrorHistoryPalette.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help("项目：\(projectSubtitle)")
             }
 
             HStack(spacing: 7) {

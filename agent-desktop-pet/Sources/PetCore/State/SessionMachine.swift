@@ -128,6 +128,9 @@ struct SessionMachine {
             if event.seq < lastSeq { return displayInfo != before }
             lastSeq = event.seq
         }
+        if case .stop = event.kind, let title = event.title {
+            info.title = title
+        }
         recordModelRequestEvent(event.kind)
         transition(for: event.kind, rules: rules, now: now)
         return displayInfo != before
